@@ -72,7 +72,16 @@ RUN apt-get update && \
     chromium fonts-liberation
 
 
-RUN setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip $(which nmap)
+# Kali ships /usr/lib/nmap/nmap with cap_net_admin baked into the package's
+# file capabilities. The runtime never grants NET_ADMIN (the SGL enforcer
+# relies on that), and on kernel >= 6.18 exec fails with EPERM when file
+# capabilities include a capability outside the container's bounding set, so
+# the package xattr has to be overridden. $(which nmap) is only a shell
+# wrapper whose own file caps the kernel ignores at exec; cap the real binary
+# it execs as well. Raw scanning (nmap -sS) only needs NET_RAW
+# (+ NET_BIND_SERVICE) — never NET_ADMIN.
+RUN setcap cap_net_raw,cap_net_bind_service+eip /usr/lib/nmap/nmap && \
+    setcap cap_net_raw,cap_net_bind_service+eip $(which nmap)
 
 USER pentester
 RUN openssl ecparam -name prime256v1 -genkey -noout -out /app/certs/ca.key && \

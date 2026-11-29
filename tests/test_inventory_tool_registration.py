@@ -92,6 +92,21 @@ _agents.tool.CustomTool = _CustomTool
 _agents.tool.FunctionTool = _FunctionTool
 _agents.tool.Tool = _Tool
 
+# Snapshot the real modules the import-time stubs below replace, so they
+# can be restored at the end of this module (see the teardown at the
+# bottom of the file).
+_saved_modules = {
+    "agents": sys.modules.get("agents"),
+    "agents.usage": sys.modules.get("agents.usage"),
+    "agents.agent": sys.modules.get("agents.agent"),
+    "agents.sandbox": sys.modules.get("agents.sandbox"),
+    "agents.sandbox.capabilities": sys.modules.get("agents.sandbox.capabilities"),
+    "agents.sandbox.errors": sys.modules.get("agents.sandbox.errors"),
+    "agents.tool": sys.modules.get("agents.tool"),
+    "caido_sdk_client": sys.modules.get("caido_sdk_client"),
+    "caido_sdk_client.types": sys.modules.get("caido_sdk_client.types"),
+}
+
 sys.modules["agents"] = _agents
 sys.modules["agents.usage"] = _agents_usage
 sys.modules["agents.agent"] = _agents.agent
@@ -165,3 +180,19 @@ class TestInventoryToolRegistration(TestCase):
     def test_blackbox_agent_exposes_oob_tools(self) -> None:
         agent = build_sagaward_agent(is_root=True, is_whitebox=False)
         self.assertTrue(self.OOB_TOOLS.issubset(_tool_names(agent)))
+
+# ---------------------------------------------------------------------------
+# Teardown (import-time stub hygiene): the stubs above replace real packages
+# in sys.modules at collection time. Without restoring them, every test file
+# collected after this one imports the stubs instead of the real modules
+# (the real ``agents`` package then fails with ``unknown location``).
+# Sagaward modules imported above keep their import-time bindings, so this
+# file's own tests are unaffected. Mocks that are needed at test runtime
+# through lazy imports (e.g. ``sagaward.report.dedupe``) are intentionally
+# left in place.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod

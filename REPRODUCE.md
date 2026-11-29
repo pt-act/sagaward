@@ -22,7 +22,7 @@ and real Docker containers as the target fixtures. No simulation, no static prox
 ```bash
 git clone https://github.com/pt-act/sagaward.git
 cd sagaward
-git checkout new
+git checkout apf-isolation-impl
 uv sync
 ```
 
@@ -160,5 +160,5 @@ tracked pre-registration committed before the run.)
 
 ---
 
-*Branch: `new`. Producer: anthropic/claude-haiku-4-5 via openrouter.ai. (SHAs prior to the
+*Branch: `apf-isolation-impl` (the repository's default branch). Producer: anthropic/claude-haiku-4-5 via openrouter.ai. (SHAs prior to the
 2026-07/08 public-repo re-creation are historical — resolve by PR# + diff.)*

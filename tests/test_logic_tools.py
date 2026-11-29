@@ -27,6 +27,22 @@ class _CVSS3:
 
 
 _cvss.CVSS3 = _CVSS3
+# Snapshot the real modules the import-time stubs below replace, so they
+# can be restored at the end of this module (see the teardown at the
+# bottom of the file).
+_saved_modules = {
+    "cvss": sys.modules.get("cvss"),
+    "caido_sdk_client": sys.modules.get("caido_sdk_client"),
+    "caido_sdk_client.types": sys.modules.get("caido_sdk_client.types"),
+    "agents": sys.modules.get("agents"),
+    "agents.agent": sys.modules.get("agents.agent"),
+    "agents.sandbox": sys.modules.get("agents.sandbox"),
+    "agents.sandbox.capabilities": sys.modules.get("agents.sandbox.capabilities"),
+    "agents.sandbox.errors": sys.modules.get("agents.sandbox.errors"),
+    "agents.tool": sys.modules.get("agents.tool"),
+    "agents.usage": sys.modules.get("agents.usage"),
+}
+
 sys.modules["cvss"] = _cvss
 
 # Mock the Caido SDK client before importing any tool that touches proxy/caido_api.
@@ -268,3 +284,19 @@ class TestLogicTools(IsolatedAsyncioTestCase):
         read_parsed = json.loads(read_raw)
         self.assertTrue(read_parsed["success"])
         self.assertEqual(read_parsed["result"]["verdict"], "unconfirmed")
+
+# ---------------------------------------------------------------------------
+# Teardown (import-time stub hygiene): the stubs above replace real packages
+# in sys.modules at collection time. Without restoring them, every test file
+# collected after this one imports the stubs instead of the real modules
+# (the real ``agents`` package then fails with ``unknown location``).
+# Sagaward modules imported above keep their import-time bindings, so this
+# file's own tests are unaffected. Mocks that are needed at test runtime
+# through lazy imports (e.g. ``sagaward.report.dedupe``) are intentionally
+# left in place.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod

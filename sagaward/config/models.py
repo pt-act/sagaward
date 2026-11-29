@@ -5,7 +5,13 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
-from agents import set_default_openai_api, set_default_openai_key, set_tracing_disabled
+from agents import (
+    set_default_openai_api,
+    set_default_openai_client,
+    set_default_openai_key,
+    set_tracing_disabled,
+)
+from openai import AsyncOpenAI
 from agents.models.multi_provider import MultiProvider
 from agents.retry import (
     ModelRetryBackoffSettings,
@@ -93,17 +99,39 @@ def configure_sdk_model_defaults(settings: Settings) -> None:
     if llm.api_base:
         os.environ["OPENAI_BASE_URL"] = llm.api_base
         _configure_litellm_default("api_base", llm.api_base)
-        set_default_openai_api("chat_completions")
+        if llm.api_style == "responses":
+            set_default_openai_api("responses")
+        else:
+            set_default_openai_api("chat_completions")
     else:
         set_default_openai_api("responses")
 
     # Some LLM endpoints require a specific ``User-Agent`` header on every request.
     # Set ``SAGAWARD_LLM_USER_AGENT`` to supply one; unset, this is a no-op.
-    user_agent = os.environ.get("SAGAWARD_LLM_USER_AGENT")
+    user_agent = llm.user_agent or os.environ.get("SAGAWARD_LLM_USER_AGENT")
     if user_agent:
         import litellm
 
         litellm.headers = {**(litellm.headers or {}), "User-Agent": user_agent}
+        if llm.api_base:
+            # SDK-native requests (the default OpenAI provider used by bare and
+            # ``openai/``-prefixed model names) bypass LiteLLM entirely, so the
+            # header has to ride on the default client as well.
+            set_default_openai_client(
+                AsyncOpenAI(
+                    api_key=llm.api_key,
+                    base_url=llm.api_base,
+                    default_headers={"User-Agent": user_agent},
+                ),
+                use_for_tracing=False,
+            )
+            # The SDK's Responses model sends its own per-request User-Agent
+            # (``agents.models.openai_responses._HEADERS``), which takes
+            # precedence over the client's default_headers. Replace it so a
+            # User-Agent-gated endpoint sees the configured UA on every request.
+            import agents.models.openai_responses as _sdk_responses
+
+            _sdk_responses._HEADERS = {"User-Agent": user_agent}
 
 
 def _mirror_api_key_to_provider_env(model_name: str | None, api_key: str) -> None:
@@ -165,7 +193,7 @@ def uses_chat_completions_tool_schema(model_name: str, settings: Settings) -> bo
     if "/" in model and not model.startswith("openai/"):
         return True
     if settings.llm.api_base:
-        return True
+        return settings.llm.api_style != "responses"
     return not model_supports_reasoning(model_name)
 
 

@@ -35,6 +35,17 @@ class LlmSettings(BaseSettings):
             "OLLAMA_API_BASE",
         ),
     )
+    # Which OpenAI transport the resolved SDK route speaks when ``api_base`` is
+    # set. ``chat_completions`` is the historical default for OpenAI-compatible
+    # proxies; some endpoints (and some models behind them) only serve the
+    # OpenAI Responses API, in which case set ``responses``.
+    api_style: Literal["chat_completions", "responses"] = Field(
+        default="chat_completions", alias="SAGAWARD_LLM_API_STYLE"
+    )
+    # ``SAGAWARD_LLM_USER_AGENT``: some endpoints gate on the client's
+    # User-Agent. Applied to LiteLLM's module headers and — when ``api_base``
+    # is set — to the SDK's default client via ``default_headers``.
+    user_agent: str | None = Field(default=None, alias="SAGAWARD_LLM_USER_AGENT")
     reasoning_effort: ReasoningEffort = Field(default="high", alias="SAGAWARD_REASONING_EFFORT")
     force_reasoning_effort: bool = Field(default=False, alias="SAGAWARD_FORCE_REASONING_EFFORT")
     timeout: int = Field(default=300, alias="LLM_TIMEOUT")

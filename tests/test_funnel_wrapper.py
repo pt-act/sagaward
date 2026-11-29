@@ -37,6 +37,14 @@ _agents_usage.serialize_usage = lambda _: {}
 _agents_usage.deserialize_usage = lambda _: _Usage()
 _agents.RunContextWrapper = object
 _agents.function_tool = lambda **_: lambda f: f
+# Snapshot the real modules the import-time stubs below replace, so they
+# can be restored at the end of this module (see the teardown at the
+# bottom of the file).
+_saved_modules = {
+    "agents": sys.modules.get("agents"),
+    "agents.usage": sys.modules.get("agents.usage"),
+}
+
 sys.modules.setdefault("agents", _agents)
 sys.modules.setdefault("agents.usage", _agents_usage)
 
@@ -211,3 +219,19 @@ class TestWrapHarnessTool(TestCase):
         tool = _FakeFunctionTool("run_race_harness", {"verdict": "safe"})
         wrapped = wrap_harness_tool(tool, default_harness="p4_race_harness")
         self.assertEqual(wrapped.name, "run_race_harness")
+
+# ---------------------------------------------------------------------------
+# Teardown (import-time stub hygiene): the stubs above replace real packages
+# in sys.modules at collection time. Without restoring them, every test file
+# collected after this one imports the stubs instead of the real modules
+# (the real ``agents`` package then fails with ``unknown location``).
+# Sagaward modules imported above keep their import-time bindings, so this
+# file's own tests are unaffected. Mocks that are needed at test runtime
+# through lazy imports (e.g. ``sagaward.report.dedupe``) are intentionally
+# left in place.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod

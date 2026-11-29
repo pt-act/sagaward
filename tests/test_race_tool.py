@@ -44,6 +44,17 @@ class _CVSS3:
 
 
 _cvss.CVSS3 = _CVSS3
+# Snapshot the real modules the import-time stubs below replace, so they
+# can be restored at the end of this module (see the teardown at the
+# bottom of the file).
+_saved_modules = {
+    "cvss": sys.modules.get("cvss"),
+    "agents": sys.modules.get("agents"),
+    "agents.usage": sys.modules.get("agents.usage"),
+    "caido_sdk_client": sys.modules.get("caido_sdk_client"),
+    "caido_sdk_client.types": sys.modules.get("caido_sdk_client.types"),
+}
+
 sys.modules["cvss"] = _cvss
 
 _agents: Any = ModuleType("agents")
@@ -256,6 +267,39 @@ class TestRaceToolRegistration(TestCase):
     RACE_TOOLS: ClassVar[set[str]] = {"run_race_harness"}
 
     def test_agent_exposes_race_harness_tool(self) -> None:
+        # The stubs below are installed per test and restored via addCleanup so
+        # they do not leak into other test files' runtest phase.
+        _test_saved_modules = {
+            name: sys.modules.get(name)
+            for name in (
+                "agents",
+                "agents.usage",
+                "agents.model_settings",
+                "agents.agent",
+                "agents.sandbox",
+                "agents.sandbox.capabilities",
+                "agents.sandbox.errors",
+                "agents.tool",
+            )
+        }
+
+        def _restore_test_modules() -> None:
+            for _name, _mod in _test_saved_modules.items():
+                if _mod is None:
+                    sys.modules.pop(_name, None)
+                else:
+                    sys.modules[_name] = _mod
+
+        self.addCleanup(_restore_test_modules)
+
+        # Re-stub the parent package alongside the submodules below: the
+        # module-level teardown (bottom of file) may already have restored the
+        # real ``agents`` package by the time this test runs, and the factory
+        # re-import must keep binding the stub environment it was written
+        # against.
+        sys.modules["agents"] = _agents
+        sys.modules["agents.usage"] = _agents_usage
+
         # Minimal SDK mock required by build_sagaward_agent.
         _agents_model_settings: Any = ModuleType("agents.model_settings")
         _agents_model_settings.ModelSettings = type("ModelSettings", (), {})
@@ -442,3 +486,19 @@ if __name__ == "__main__":
     import unittest
 
     unittest.main()
+
+# ---------------------------------------------------------------------------
+# Teardown (import-time stub hygiene): the stubs above replace real packages
+# in sys.modules at collection time. Without restoring them, every test file
+# collected after this one imports the stubs instead of the real modules
+# (the real ``agents`` package then fails with ``unknown location``).
+# Sagaward modules imported above keep their import-time bindings, so this
+# file's own tests are unaffected. Mocks that are needed at test runtime
+# through lazy imports (e.g. ``sagaward.report.dedupe``) are intentionally
+# left in place.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod

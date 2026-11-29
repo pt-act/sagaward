@@ -50,6 +50,15 @@ _caido_sdk_client.types.CreateScopeOptions = object
 _caido_sdk_client.types.ReplaySendOptions = _ReplaySendOptions
 _caido_sdk_client.types.RequestGetOptions = object
 _caido_sdk_client.types.UpdateScopeOptions = object
+# Snapshot the real modules the import-time stubs below replace, so they
+# can be restored at the end of this module (see the teardown at the
+# bottom of the file).
+_saved_modules = {
+    "caido_sdk_client": sys.modules.get("caido_sdk_client"),
+    "caido_sdk_client.types": sys.modules.get("caido_sdk_client.types"),
+    "cvss": sys.modules.get("cvss"),
+}
+
 sys.modules["caido_sdk_client"] = _caido_sdk_client
 sys.modules["caido_sdk_client.types"] = _caido_sdk_client.types
 
@@ -585,3 +594,16 @@ if __name__ == "__main__":
     import unittest
 
     unittest.main()
+
+# ---------------------------------------------------------------------------
+# Teardown (import-time stub hygiene): the stubs above replace real packages
+# in sys.modules at collection time. Without restoring them, every test file
+# collected after this one imports the stubs instead of the real modules.
+# Sagaward modules imported above keep their import-time bindings, so this
+# file's own tests are unaffected.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod

@@ -60,6 +60,12 @@ class _CVSS3:
 
 
 _cvss.CVSS3 = _CVSS3
+# Snapshot the real cvss module the stub below replaces, so it can be restored
+# at the end of this module (see the teardown at the bottom of the file) and
+# re-installed per test in _DockerIntegrationTestCase.setUp.
+_saved_modules = {
+    "cvss": sys.modules.get("cvss"),
+}
 sys.modules["cvss"] = _cvss
 
 _dedupe: Any = ModuleType("sagaward.report.dedupe")
@@ -187,12 +193,27 @@ class _DockerIntegrationTestCase(IsolatedAsyncioTestCase):
         self.run_dir = Path(self.tmp.name)
         self.target_id = "127.0.0.1"
 
+        # Re-install the module-level cvss stub for this test: the module-level
+        # teardown (bottom of file) restores the real cvss module so
+        # later-collected test files are not poisoned by it. The stub is needed
+        # at test runtime through lazy imports (fixed 7.5/HIGH scoring that the
+        # assertions below expect).
+        self._pre_cvss = sys.modules.get("cvss")
+        sys.modules["cvss"] = _cvss
+        self.addCleanup(self._restore_cvss)
+
         self.fixture = _DockerFixture(vuln_mode=self.vuln_mode)
         self.fixture.start()
         self.target_url = self.fixture.base_url
 
         self._install_patches()
         self._store_identity()
+
+    def _restore_cvss(self) -> None:
+        if self._pre_cvss is None:
+            sys.modules.pop("cvss", None)
+        else:
+            sys.modules["cvss"] = self._pre_cvss
 
     def tearDown(self) -> None:
         self._harness_replay_patches.stop()
@@ -514,3 +535,19 @@ class TestPriceMismatchPatchDocker(_DockerIntegrationTestCase):
         result = await self._orchestrator().run("eng-1", "checkout", "price-mismatch")
 
         self.assertIsInstance(result, UnconfirmedHypothesis)
+
+# ---------------------------------------------------------------------------
+# Teardown (import-time stub hygiene): the module-level cvss stub above
+# replaces the real cvss package in sys.modules at collection time; without
+# restoring it, every test file collected after this one imports the stub
+# instead of the real module (its severity mapping then scores
+# 7.5/HIGH regardless of the vector). The stub is re-installed per test in
+# _DockerIntegrationTestCase.setUp, so this file's own tests keep their
+# runtime semantics. The ``sagaward.report.dedupe`` mock is intentionally left
+# in place: it is needed at test runtime through lazy imports.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod

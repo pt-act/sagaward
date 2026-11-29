@@ -49,6 +49,14 @@ def _function_tool(*, timeout: int = 60, strict_mode: bool = False) -> Any:
 
 _agents.RunContextWrapper = _RunContextWrapper
 _agents.function_tool = _function_tool
+# Snapshot the real modules the import-time stubs below replace, so they
+# can be restored at the end of this module (see the teardown at the
+# bottom of the file).
+_saved_modules = {
+    "agents": sys.modules.get("agents"),
+    "agents.usage": sys.modules.get("agents.usage"),
+}
+
 sys.modules["agents"] = _agents
 sys.modules["agents.usage"] = _agents_usage
 
@@ -249,3 +257,19 @@ class TestReportToolBinding:
         assert result["severity"] == "critical"
         assert result["original_severity"] == "critical"
         assert result["impact_gate_decision"] == "kept_from_cvss"
+
+# ---------------------------------------------------------------------------
+# Teardown (import-time stub hygiene): the stubs above replace real packages
+# in sys.modules at collection time. Without restoring them, every test file
+# collected after this one imports the stubs instead of the real modules
+# (the real ``agents`` package then fails with ``unknown location``).
+# Sagaward modules imported above keep their import-time bindings, so this
+# file's own tests are unaffected. Mocks that are needed at test runtime
+# through lazy imports (e.g. ``sagaward.report.dedupe``) are intentionally
+# left in place.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod
