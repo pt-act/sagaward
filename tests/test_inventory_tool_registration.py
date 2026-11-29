@@ -32,8 +32,7 @@ def _function_tool(*, timeout: int = 60, strict_mode: bool = False) -> Any:
     _ = timeout, strict_mode
 
     def decorator(func: Any) -> Any:
-        func.name = func.__name__
-        return func
+        return _FunctionTool(func)
 
     return decorator
 
@@ -44,7 +43,23 @@ class _Tool:
 
 
 class _FunctionTool(_Tool):
-    pass
+    """A faithful-enough SDK ``FunctionTool`` stand-in (see test_logic_tools).
+
+    The real ``@function_tool`` returns an object carrying ``.name`` and an
+    awaitable ``.on_invoke_tool``, and the surfacing wrapper reassigns that
+    attribute when it wraps a proxy tool — while some cells still invoke the
+    decorated tool directly. The previous stub returned the bare function with
+    a ``.name`` bolted on — a shape production never produces — so
+    ``wrap_surfacing_tool`` crashed on ``tool.on_invoke_tool``.
+    """
+
+    def __init__(self, func: Any) -> None:
+        super().__init__(func.__name__)
+        self.on_invoke_tool = func
+        self._func = func
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._func(*args, **kwargs)
 
 
 class _CustomTool(_Tool):

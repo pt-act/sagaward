@@ -12,8 +12,12 @@ from unittest.mock import patch
 
 
 # Ensure we import race-harness modules with our mocks, not with any state
-# left over from other test files.
-for _stale_race in (
+# left over from other test files. The pop is undone at the bottom of this
+# module (see test_race_harness for the rationale): a pop+reimport leaves a
+# SECOND set of race class objects in play, and lazily-importing call sites
+# (the business-logic orchestrator's runtime harness import) must resolve ONE
+# consistent set.
+_RACE_MODULES: tuple[str, ...] = (
     "sagaward.core.race",
     "sagaward.core.race.models",
     "sagaward.core.race.verdict",
@@ -24,7 +28,9 @@ for _stale_race in (
     "sagaward.core.race.harness",
     "sagaward.tools.race",
     "sagaward.tools.race.tools",
-):
+)
+_saved_race_modules = {name: sys.modules.get(name) for name in _RACE_MODULES}
+for _stale_race in _RACE_MODULES:
     sys.modules.pop(_stale_race, None)
 
 
@@ -75,12 +81,31 @@ class _RunContextWrapper:
         self.context = context or {}
 
 
+class _FunctionTool:
+    """A faithful-enough SDK ``FunctionTool`` stand-in (see test_logic_tools).
+
+    The real ``@function_tool`` returns an object carrying ``.name`` and an
+    awaitable ``.on_invoke_tool``; the surfacing wrapper reassigns that
+    attribute when it wraps a proxy tool — while these cells still invoke the
+    decorated tool directly. The previous stub bolted ``.name`` onto the bare
+    function — a shape production never produces — so ``wrap_surfacing_tool``
+    crashed on ``tool.on_invoke_tool``.
+    """
+
+    def __init__(self, func: Any) -> None:
+        self.name = func.__name__
+        self.on_invoke_tool = func
+        self._func = func
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._func(*args, **kwargs)
+
+
 def _function_tool(*, timeout: int = 60, strict_mode: bool = False) -> Any:
     _ = timeout, strict_mode
 
     def decorator(func: Any) -> Any:
-        func.name = func.__name__
-        return func
+        return _FunctionTool(func)
 
     return decorator
 
@@ -502,3 +527,22 @@ for _name, _mod in _saved_modules.items():
         sys.modules.pop(_name, None)
     else:
         sys.modules[_name] = _mod
+
+# ---------------------------------------------------------------------------
+# Undo the collection-time race-module pop (see top of file). The fresh
+# instances this file imported stay alive through the module-level bindings
+# its tests use; sys.modules returns to the pre-pop state so later-collected
+# files and runtime imports resolve one consistent set of race classes.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_race_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod
+
+_saved_race_package = _saved_race_modules.get("sagaward.core.race")
+if _saved_race_package is not None:
+    sys.modules["sagaward.core"].race = _saved_race_package
+_saved_tools_race_package = _saved_race_modules.get("sagaward.tools.race")
+if _saved_tools_race_package is not None:
+    sys.modules["sagaward.tools"].race = _saved_tools_race_package

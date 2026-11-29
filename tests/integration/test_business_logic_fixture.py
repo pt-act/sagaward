@@ -11,6 +11,7 @@ green in environments without Docker.
 
 from __future__ import annotations
 
+import importlib
 import unittest
 import socket
 import subprocess
@@ -308,6 +309,20 @@ class _DockerIntegrationTestCase(IsolatedAsyncioTestCase):
         }
 
     def _install_patches(self) -> None:
+        # Resolve the patch targets through sys.modules at setup time. The
+        # production call sites import these modules lazily (e.g. the
+        # orchestrator's ``view`` re-imports ``sagaward.tools.proxy.caido_api``
+        # at call time), and earlier-collected test files pop and re-import
+        # them — so an instance captured at THIS file's import time can be a
+        # different object than the one the runtime resolves, and a patch on
+        # the stale instance never lands (the real Caido HTTP call then fires
+        # at a listener that does not exist on the test host).
+        caido_api_module = importlib.import_module("sagaward.tools.proxy.caido_api")
+        identity_replay_module = importlib.import_module("sagaward.core.identity.replay")
+        precondition_module = importlib.import_module("sagaward.core.race.precondition")
+        dispatch_module = importlib.import_module("sagaward.core.race.dispatch")
+        harness_module = importlib.import_module("sagaward.core.race.harness")
+
         async def view_request(request_id: str, *, part: str = "request") -> Any:
             _ = request_id, part
             mock = MagicMock()
@@ -336,28 +351,28 @@ class _DockerIntegrationTestCase(IsolatedAsyncioTestCase):
             mock.request.is_tls = False
             return mock
 
-        self._patches = patch.multiple(_caido_api_module, view_request=view_request)
+        self._patches = patch.multiple(caido_api_module, view_request=view_request)
         self._patches.start()
 
         self._checkout_body = '{"price": 5, "quantity": 1, "total": 5}'
 
         self._replay_patches = patch.multiple(
-            _identity_replay_module,
+            identity_replay_module,
             replay_as_identity=self._mock_replay_as_identity,
         )
         self._replay_patches.start()
         self._precondition_replay_patches = patch.multiple(
-            _precondition_module,
+            precondition_module,
             replay_as_identity=self._mock_replay_as_identity,
         )
         self._precondition_replay_patches.start()
         self._dispatch_replay_patches = patch.multiple(
-            _dispatch_module,
+            dispatch_module,
             replay_as_identity=self._mock_replay_as_identity,
         )
         self._dispatch_replay_patches.start()
         self._harness_replay_patches = patch.multiple(
-            _harness_module,
+            harness_module,
             replay_as_identity=self._mock_replay_as_identity,
         )
         self._harness_replay_patches.start()

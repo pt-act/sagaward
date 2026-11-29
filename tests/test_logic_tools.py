@@ -79,15 +79,26 @@ class _ToolsToFinalOutputResult:
 
 
 class _SandboxAgent:
-    pass
+    """Shape-faithful sandbox agent: the factory constructs it with keyword
+    arguments (name, instructions, tools, ...) — see the ``_FunctionTool`` note
+    on stub fidelity."""
+
+    def __init__(self, tools: list[Any] | None = None, **kwargs: Any) -> None:
+        self.tools = tools or []
+        self.__dict__.update(kwargs)
 
 
 class _Filesystem:
-    pass
+    """Shape-faithful sandbox capability: the factory constructs it with the
+    tool configurator (see the ``_FunctionTool`` note on stub fidelity)."""
+
+    def __init__(self, configure_tools: Any = None) -> None:
+        self.configure_tools = configure_tools
 
 
 class _Shell:
-    pass
+    def __init__(self, configure_tools: Any = None) -> None:
+        self.configure_tools = configure_tools
 
 
 class _InvalidManifestPathError(Exception):
@@ -99,8 +110,24 @@ class _CustomTool:
 
 
 class _FunctionTool:
-    def __init__(self, name: str) -> None:
-        self.name = name
+    """A faithful-enough SDK ``FunctionTool`` stand-in.
+
+    The real ``@function_tool`` returns an object carrying ``.name`` and an
+    awaitable ``.on_invoke_tool``, and the surfacing wrapper reassigns that
+    attribute when it wraps a proxy tool — while these cells still invoke the
+    decorated tool directly. A bare function with a ``.name`` bolted on is a
+    shape production never produces (``wrap_surfacing_tool`` crashes on
+    ``tool.on_invoke_tool``), so the stand-in is callable *and* carries the
+    SDK's tool surface.
+    """
+
+    def __init__(self, func: Any) -> None:
+        self.name = func.__name__
+        self.on_invoke_tool = func
+        self._func = func
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._func(*args, **kwargs)
 
 
 class _Tool:
@@ -121,8 +148,7 @@ def _function_tool(*, timeout: int = 60, strict_mode: bool = False) -> Any:
     _ = timeout, strict_mode
 
     def decorator(func: Any) -> Any:
-        func.name = func.__name__
-        return func
+        return _FunctionTool(func)
 
     return decorator
 

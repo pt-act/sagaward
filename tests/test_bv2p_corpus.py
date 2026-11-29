@@ -79,7 +79,13 @@ class TestCorpusRegistry(TestCase):
         self.assertIn("openwebui-idor-memories", ids)
         self.assertIn("flowise-ssrf-http-node", ids)
         for pair in BV2P_CORPUS:
-            self.assertTrue(pair.cve.startswith("CVE-"))
+            # The cve field's format tracks the provenance axis (corpus.py):
+            # real pairs carry the genuine CVE id; synthetic-pattern pairs carry
+            # a `pattern:CVE-X` reference and do NOT claim to reproduce it.
+            if pair.is_real_cve:
+                self.assertRegex(pair.cve, r"^CVE-\d{4,}-\d+$")
+            else:
+                self.assertTrue(pair.cve.startswith("pattern:CVE-"))
             self.assertTrue(pair.vuln_endpoint)
             self.assertIn(
                 pair.disposer_evidence, {"diff", "callback", "reachability", "race_result"}

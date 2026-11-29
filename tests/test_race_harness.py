@@ -13,7 +13,12 @@ from unittest.mock import MagicMock, patch
 
 # Clear race-harness modules so this test file imports them with a fresh
 # caido_sdk_client mock (set up below) and no state from other test files.
-for _stale_race in (
+# The pop is undone at the bottom of this module: a pop+reimport leaves a
+# SECOND set of race class objects in play (pydantic model_type checks reject
+# cross-instance Precondition instances), and lazily-importing call sites —
+# e.g. the business-logic orchestrator's runtime `from sagaward.core.race.
+# harness import run_race_harness` — must resolve ONE consistent set.
+_RACE_MODULES: tuple[str, ...] = (
     "sagaward.core.race",
     "sagaward.core.race.models",
     "sagaward.core.race.verdict",
@@ -22,7 +27,9 @@ for _stale_race in (
     "sagaward.core.race.dispatch",
     "sagaward.core.race.collector",
     "sagaward.core.race.harness",
-):
+)
+_saved_race_modules = {name: sys.modules.get(name) for name in _RACE_MODULES}
+for _stale_race in _RACE_MODULES:
     sys.modules.pop(_stale_race, None)
 
 
@@ -607,3 +614,24 @@ for _name, _mod in _saved_modules.items():
         sys.modules.pop(_name, None)
     else:
         sys.modules[_name] = _mod
+
+# ---------------------------------------------------------------------------
+# Undo the collection-time race-module pop (see top of file). The fresh
+# instances this file imported stay alive through the module-level bindings
+# its tests use; sys.modules returns to the pre-pop state so later-collected
+# files and runtime imports resolve one consistent set of race classes.
+# ---------------------------------------------------------------------------
+for _name, _mod in _saved_race_modules.items():
+    if _mod is None:
+        sys.modules.pop(_name, None)
+    else:
+        sys.modules[_name] = _mod
+
+# The package object on its parent must follow sys.modules: a fresh
+# ``sagaward.core.race`` package was installed as an attribute of
+# ``sagaward.core`` during the re-import, and attribute-path access
+# (``sagaward.core.race.models``) would otherwise see the new package while
+# ``sys.modules`` holds the restored one.
+_saved_race_package = _saved_race_modules.get("sagaward.core.race")
+if _saved_race_package is not None:
+    sys.modules["sagaward.core"].race = _saved_race_package

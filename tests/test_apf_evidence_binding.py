@@ -38,11 +38,32 @@ class _RunContextWrapper:
         self.context = context or {}
 
 
+class _FunctionTool:
+    """Faithful-enough SDK ``FunctionTool`` stand-in (see test_logic_tools).
+
+    The real ``@function_tool`` returns an object carrying ``.name`` and an
+    awaitable ``.on_invoke_tool``. A bare decorated function is a shape
+    production never produces; when a tool module is first imported under this
+    stub, the factory's ``_BASE_TOOLS`` ends up with entries that break the
+    ``[t.name for t in _BASE_TOOLS]`` consumers (the MCP corpus status tool).
+    """
+
+    def __init__(self, func: Any) -> None:
+        self.name = func.__name__
+        self.on_invoke_tool = func
+        self._func = func
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self._func(*args, **kwargs)
+
+
 def _function_tool(*, timeout: int = 60, strict_mode: bool = False) -> Any:
     _ = timeout, strict_mode
 
     def decorator(func: Any) -> Any:
-        return func
+        return _FunctionTool(func)
+
+    return decorator
 
     return decorator
 
