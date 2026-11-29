@@ -12,7 +12,7 @@ reachability, or race artifact. See the upstream history for changes prior to th
 
 ---
 
-## [Unreleased] — Bounty-Grade Engine (fork)
+## Bounty-Grade Engine (fork)
 
 Forked from upstream `v1.0.4`. Work landed 2026-06-14 → 2026-06-18. The additions are
 organised as the implementation phases (0–5) plus the propose–dispose architecture and its
