@@ -303,7 +303,7 @@ def under_install_prefix(
     candidate = Path(path)
     if is_quarantine_path(candidate):
         return False
-    roots = INSTALL_PREFIXES if prefixes is None else tuple(prefixes)
+    roots = INSTALL_PREFIXES if prefixes is None else tuple(str(p) for p in prefixes)
     return any(candidate.is_relative_to(Path(prefix)) for prefix in roots)
 
 
