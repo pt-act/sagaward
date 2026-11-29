@@ -23,16 +23,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v5
         with:
           python-version: '3.12'
-      - run: pip install -e ".[dev]"
+      # S-8: the dev tools (ruff, mypy, pytest) live in [dependency-groups]
+      # (PEP 735), which pip does not install -- the old `pip install -e
+      # ".[dev]"` resolved to nothing and the tools were absent, so both jobs
+      # failed with "command not found". uv installs the group.
+      - run: uv sync --group dev
       # The review's scope (S-1..S-5): the provenance/gate modules and the report
       # tool. The rest of the tree carries pre-existing lint debt that is tracked
       # separately; gating it here would make the workflow red on unrelated code.
-      - run: ruff check sagaward/core/provenance/ sagaward/runtime/exec_guard.py sagaward/report/state.py sagaward/tools/reporting/tool.py sagaward/config/settings.py
-      - run: ruff format --check sagaward/core/provenance/ sagaward/runtime/exec_guard.py sagaward/report/state.py sagaward/tools/reporting/tool.py sagaward/config/settings.py
-      - run: mypy sagaward/core/provenance/ sagaward/runtime/exec_guard.py sagaward/report/state.py sagaward/tools/reporting/tool.py
+      - run: uv run ruff check sagaward/core/provenance/ sagaward/runtime/exec_guard.py sagaward/report/state.py sagaward/tools/reporting/tool.py sagaward/config/settings.py
+      - run: uv run ruff format --check sagaward/core/provenance/ sagaward/runtime/exec_guard.py sagaward/report/state.py sagaward/tools/reporting/tool.py sagaward/config/settings.py
+      - run: uv run mypy sagaward/core/provenance/ sagaward/runtime/exec_guard.py sagaward/report/state.py sagaward/tools/reporting/tool.py
 
   pytest:
     name: pytest (${{ matrix.python-version }})
@@ -46,11 +50,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: uv sync --group dev
       - name: APF battery
-        run: pytest tests/test_apf_*.py -q
+        run: uv run pytest tests/test_apf_*.py -q
       - name: Full suite
-        run: pytest -q
+        run: uv run pytest -q
