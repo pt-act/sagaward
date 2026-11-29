@@ -250,7 +250,7 @@ def _emit_funnel() -> None:
                 verdict="unconfirmed",
                 evidence_class="none",
             )
-    except Exception:
+    except Exception:  # noqa: BLE001 - safety net: audit emit must not break the gate
         logger.debug("apf_gate audit emit failed", exc_info=True)
 
 
@@ -462,7 +462,7 @@ async def _escalate(context: dict[str, Any], failures: int) -> None:
         return
     try:
         await coordinator.kill_switch(reason)
-    except Exception:
+    except Exception:  # noqa: BLE001 - safety net: escalation failure must not break the gate
         logger.debug("apf_gate escalation failed", exc_info=True)
 
 

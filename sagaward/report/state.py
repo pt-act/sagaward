@@ -224,7 +224,7 @@ class ReportState:
             except (OSError, RuntimeError) as exc:
                 logger.warning("failed to hydrate funnel log: %s", exc)
 
-    def add_vulnerability_report(  # noqa: PLR0917 - the report schema is the contract
+    def add_vulnerability_report(
         self,
         title: str,
         severity: str,

@@ -321,7 +321,7 @@ async def _do_create(  # noqa: PLR0912
 
 
 @function_tool(timeout=180, strict_mode=False)
-async def create_vulnerability_report(  # noqa: PLR0917 - the tool schema is the contract
+async def create_vulnerability_report(
     ctx: RunContextWrapper,
     title: str,
     description: str,

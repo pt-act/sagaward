@@ -592,10 +592,10 @@ class ResolvedPathResolver:
 class UnresolvedPathResolver:
     """The container could not be asked: every path is the refusing shape."""
 
-    def probe(self, raw: str, cwd: Path | None) -> PathProbe:
+    def probe(self, raw: str, _cwd: Path | None) -> PathProbe:
         return PathProbe(_unresolved(raw), exists=False, executable=False)
 
-    def on_path(self, name: str) -> PathProbe | None:
+    def on_path(self, _name: str) -> PathProbe | None:
         return None
 
 
