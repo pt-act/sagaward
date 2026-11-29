@@ -186,15 +186,28 @@ class TestSeedClosesTheLiveLoop:
     function → `seed_paths`); this cell pins the loop, not the symbol name.
     """
 
-    def test_a_seeded_binary_is_allowed_and_an_unseeded_one_denies(self) -> None:
-        import shutil  # noqa: PLC0415 - platform lookup
-
+    def test_a_seeded_binary_is_allowed_and_an_unseeded_one_denies(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         from sagaward.core.provenance.classify import classify  # noqa: PLC0415
         from sagaward.core.provenance.gate import ReasonCode, decide_action  # noqa: PLC0415
 
-        seeded = shutil.which("ls")
-        unseeded = shutil.which("cat")
-        assert seeded is not None and unseeded is not None
+        # Host-independent stand-ins: the seeded/unseeded pair lives in a private
+        # bin dir, planted outside the agent-writable prefixes (the seed's /tmp
+        # exclusion is scoped down for this cell, as in TestImageInventorySeed).
+        # Depending on ``shutil.which("ls")`` made the cell read the runner's own
+        # filesystem — a dependency the loop under test does not have.
+        monkeypatch.setattr(
+            "sagaward.core.provenance.seed.AGENT_WRITABLE_ROOTS",
+            ("/home/pentester", "/workspace", "/var/tmp"),
+        )
+        bin_dir = tmp_path / "usr" / "bin"
+        bin_dir.mkdir(parents=True)
+        seeded = bin_dir / "ls"
+        seeded.write_text("#!/bin/sh\n", encoding="utf-8")
+        seeded.chmod(0o755)
+        unseeded = bin_dir / "cat"
+
         session = _FakeSession(_Result(stdout=f"{seeded}\n"))
 
         ledger = asyncio.run(bring_up_provenance(session))

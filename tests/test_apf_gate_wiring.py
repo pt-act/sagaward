@@ -13,13 +13,14 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
-
 from sagaward.core.provenance import ProvenanceLedger
+from sagaward.core.provenance import classify as classify_module
 from sagaward.core.provenance.gate import ReasonCode
 from sagaward.runtime import exec_guard
 from sagaward.runtime.exec_guard import (
@@ -29,6 +30,41 @@ from sagaward.runtime.exec_guard import (
     rule_id,
     stdin_command_text,
 )
+
+
+@pytest.fixture(autouse=True)
+def _isolate_index_config_surface(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: Any) -> None:
+    """Pin the classifier's index-config surface to a private, empty HOME.
+
+    Mirrors the fixture in ``test_apf_classify``: the declared pip config
+    locations include ``/etc/pip.conf``, a host file whose presence (runner
+    images ship one carrying only ``break-system-packages``) re-points every
+    install under the fail-closed config rule and would deny the sanctioned
+    stdin payload below. The declared tables stay exactly as production ships
+    them; the isolation hides only the host's own ``/etc/pip.conf`` content
+    behind the resolver seam, scopes ``~`` to a private empty HOME, and clears
+    the index-selection environment.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("apf-home")))
+    for var in (
+        "PIP_INDEX_URL",
+        "UV_INDEX_URL",
+        "NPM_CONFIG_REGISTRY",
+        "PIP_CONFIG_FILE",
+        "VIRTUAL_ENV",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    original_probe = classify_module._probe
+
+    def _host_config_masked(raw: str, cwd: Path | None) -> object:
+        if raw == "/etc/pip.conf":
+            return classify_module.PathProbe(
+                classify_module._unresolved(raw), exists=False, executable=False, is_file=False
+            )
+        return original_probe(raw, cwd)
+
+    monkeypatch.setattr(classify_module, "_probe", _host_config_masked)
 
 
 class _Result:

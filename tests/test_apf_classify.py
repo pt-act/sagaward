@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from sagaward.core.provenance import classify as classify_module
 from sagaward.core.provenance.classify import (
     BUSYBOX_APPLETS,
     BUSYBOX_INTERPRETER_APPLETS,
@@ -36,6 +37,49 @@ from sagaward.core.provenance.paths import DEFAULT_QUARANTINE_DIR
 
 CLEAN = ProvenanceEnvelope(sources=frozenset({Source.SANDBOX_IMAGE}))
 TAINTED = ProvenanceEnvelope(sources=frozenset({Source.ENGAGEMENT_SURFACE}))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_index_config_surface(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Pin the classifier's index-config surface to a private, empty HOME.
+
+    The declared pip config locations include ``/etc/pip.conf`` — a host file
+    this battery must not depend on. Runner images ship one that carries only
+    ``break-system-packages`` (no index key), which the fail-closed config rule
+    treats as a re-point, so on such a host every install derives
+    ``other-url`` and the sanctioned-install cells fail. The gate's subject is
+    the container; these cells exercise the classifier's logic, not the host's
+    package-manager configuration.
+
+    The declared tables stay exactly as production ships them (the declared
+    locations themselves are pinned by ``TestConfigFileChain``); the isolation
+    hides only the host's own ``/etc/pip.conf`` content behind the resolver
+    seam, scopes ``~`` to a private empty HOME, and clears the index-selection
+    environment.
+    """
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("apf-home")))
+    for var in (
+        "PIP_INDEX_URL",
+        "UV_INDEX_URL",
+        "NPM_CONFIG_REGISTRY",
+        "PIP_CONFIG_FILE",
+        "VIRTUAL_ENV",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    host_system_configs = {"/etc/pip.conf"}
+    original_probe = classify_module._probe
+
+    def _host_config_masked(raw: str, cwd: Path | None) -> object:
+        if raw in host_system_configs:
+            return classify_module.PathProbe(
+                classify_module._unresolved(raw), exists=False, executable=False, is_file=False
+            )
+        return original_probe(raw, cwd)
+
+    monkeypatch.setattr(classify_module, "_probe", _host_config_masked)
 
 
 def _record(ledger: ProvenanceLedger, target_path: Path | str) -> None:

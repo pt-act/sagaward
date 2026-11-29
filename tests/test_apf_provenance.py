@@ -459,6 +459,21 @@ class TestPackagePurity:
 class TestImageInventorySeed:
     """AC-2 (population) — image-owned content is recorded before any action."""
 
+    @pytest.fixture(autouse=True)
+    def _seedable_fixture_root(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Let the cells plant their image stand-in under pytest's tmp tree.
+
+        pytest's ``tmp_path`` sits under ``/tmp`` — an agent-writable prefix by
+        design, which the seed refuses (correctly). These cells exercise the
+        population/labelling/dedup logic, so the exclusion is scoped down to the
+        production roots for the class; the exclusion itself stays pinned by
+        ``test_agent_writable_roots_are_never_seeded``.
+        """
+        monkeypatch.setattr(
+            "sagaward.core.provenance.seed.AGENT_WRITABLE_ROOTS",
+            ("/home/pentester", "/workspace", "/var/tmp"),
+        )
+
     def _bin_dir(self, tmp_path: Path) -> Path:
         bin_dir = tmp_path / "usr" / "bin"
         bin_dir.mkdir(parents=True)
@@ -521,7 +536,10 @@ class TestImageInventorySeed:
     def test_default_image_roots_dedupes_and_drops_blanks(self) -> None:
         roots = default_image_roots("/usr/bin::/bin:/usr/bin:")
 
-        assert roots == (canonical_path("/usr/bin"), canonical_path("/bin"))
+        # Compare against the same canonicalization the function applies, so the
+        # cell holds on usrmerged systems (``/bin`` is a symlink to ``/usr/bin``,
+        # one canonical key) and on layouts where ``/bin`` is a real directory.
+        assert roots == tuple(dict.fromkeys(canonical_path(p) for p in ("/usr/bin", "/bin")))
 
     def test_seed_never_records_engagement_surface(self, tmp_path: Path) -> None:
         ledger = ProvenanceLedger()
@@ -533,6 +551,27 @@ class TestImageInventorySeed:
             recorded = ledger.lookup(env)
             assert isinstance(recorded, ProvenanceEnvelope)
             assert recorded.is_tainted() is False
+
+
+class TestAgentWritableExclusion:
+    """The unpatched exclusion: an agent-writable prefix is never image-owned.
+
+    Seeding content the agent can rewrite would let a replaced binary read
+    clean (validator round 1, B3), so ``/tmp`` and friends are refused even when
+    they are the roots handed in. ``TestImageInventorySeed`` scopes this
+    exclusion down to plant its fixtures; this class pins the exclusion itself,
+    unpatched.
+    """
+
+    def test_agent_writable_roots_are_never_seeded(self, tmp_path: Path) -> None:
+        bin_dir = tmp_path / "usr" / "bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "nmap").write_text("#!/bin/sh\n", encoding="utf-8")
+        (bin_dir / "nmap").chmod(0o755)
+        ledger = ProvenanceLedger()
+
+        assert seed_image_inventory(ledger, [bin_dir]) == 0
+        assert len(ledger) == 0
 
 
 class TestPureKeyLookup:
