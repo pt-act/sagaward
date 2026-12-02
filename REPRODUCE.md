@@ -62,10 +62,10 @@ E2 is the primary McNemar experiment. It runs all 13 pairs twice each (PD mode +
 then computes the FP-arm and FN-arm McNemar statistics.
 
 ```bash
-export RUNCRATE_API_KEY="<your-runcrate-key>"
+export DL_API_KEY="<your-dl-key>"
 # The runner defaults to this exact pinned route; no substitution is permitted.
-# export SAGAWARD_LLM="deepseek-ai/DeepSeek-V4.1-Flash-1017"
-# export LLM_API_BASE="https://api.runcrate.ai/v1"
+# export SAGAWARD_LLM="deepseek/deepseek-v4.1-flash-1017"
+# export LLM_API_BASE="https://api.dl.new/v1"
 
 uv run python artifacts/run_live_experiments.py --output artifacts/e2_rereview_<run-id>.json
 ```

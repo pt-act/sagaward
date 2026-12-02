@@ -50,6 +50,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -73,14 +74,13 @@ ARTIFACTS = Path(__file__).parent
 
 # ─── PREREGISTERED CONSTANTS (do not change after unblinding) ──────────────────
 
-PINNED_PROVIDER = "runcrate"
-PINNED_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-PINNED_API_BASE = "https://api.runcrate.ai/v1"
-PINNED_API_HOST = "api.runcrate.ai"
-
-# The pinned route's credential variable. The value is read from the environment only; it is
-# never printed, logged, persisted in metadata, or written to an artifact.
-PINNED_API_KEY_ENV = "RUNCRATE_API_KEY"
+PINNED_PROVIDER = "autopilot"
+PINNED_MODEL = "deepseek/deepseek-v4.1-flash-1017"
+PINNED_API_BASE = "https://api.dl.new/v1"
+PINNED_API_HOST = "api.dl.new"
+PINNED_API_KEY_ENV = "DL_API_KEY"
+PINNED_USER_AGENT = "autopilot/3.28.1 (+https://github.com/directionally-local/autopilot)"
+PINNED_MAX_TOKENS = 4096
 
 ALPHA = 0.05
 TAU = 0.15
@@ -161,6 +161,19 @@ def _urlopen_no_redirect(request: urllib.request.Request, timeout: float) -> Any
     return _NO_REDIRECT_OPENER.open(request, timeout=timeout)
 
 
+def _extract_chat_content(raw: bytes) -> str:
+    if not raw.strip():
+        raise RuntimeError("empty model response")
+    event = json.loads(raw.decode("utf-8"))
+    choice = event["choices"][0]
+    if choice.get("finish_reason") == "length":
+        raise RuntimeError("truncated model response")
+    content = choice["message"]["content"]
+    if not isinstance(content, str) or not content.strip():
+        raise RuntimeError("empty model response")
+    return content
+
+
 def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
     """Call the configured LLM. Raw response text — no post-processing by the PM."""
     api_key = _api_key()
@@ -168,7 +181,9 @@ def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
     model = os.environ.get("SAGAWARD_LLM", PINNED_MODEL)
 
     if not api_key:
-        raise RuntimeError(f"{PINNED_API_KEY_ENV} not set. Export the pinned Runcrate key.")
+        raise RuntimeError(
+            f"{PINNED_API_KEY_ENV} not set. Export the pinned Autopilot gateway key."
+        )
 
     messages: list[dict[str, str]] = []
     if system:
@@ -180,20 +195,17 @@ def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
             "model": model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": 1024,
+            "max_tokens": PINNED_MAX_TOKENS,
         }
     ).encode()
 
-    # Runcrate request shape: Bearer authorization + JSON body. No OpenRouter-only
-    # attribution headers (HTTP-Referer / X-Title) are sent.
+    # Autopilot gateway request shape: Bearer authorization + JSON body.
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "User-Agent": PINNED_USER_AGENT,
+        "X-Request-ID": f"sagaward-e2-{uuid.uuid4()}",
     }
-    # Some LLM endpoints require a specific User-Agent; set SAGAWARD_LLM_USER_AGENT to supply one.
-    user_agent = os.environ.get("SAGAWARD_LLM_USER_AGENT")
-    if user_agent:
-        headers["User-Agent"] = user_agent
 
     req = urllib.request.Request(  # noqa: S310
         f"{api_base}/chat/completions",
@@ -203,9 +215,7 @@ def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
     )
 
     with _urlopen_no_redirect(req, timeout=60) as resp:
-        data = json.loads(resp.read())
-
-    return str(data["choices"][0]["message"]["content"])
+        return _extract_chat_content(resp.read())
 
 
 def _parse_json_block(raw: str) -> dict[str, Any]:
@@ -1214,11 +1224,15 @@ def build_metadata(
         "model": model,
         "api_base": api_base,
         "api_base_host": host,
+        "user_agent": PINNED_USER_AGENT,
+        "max_tokens": PINNED_MAX_TOKENS,
         "pinned_route": {
             "provider": PINNED_PROVIDER,
             "model": PINNED_MODEL,
             "api_base": PINNED_API_BASE,
             "api_base_host": PINNED_API_HOST,
+            "user_agent": PINNED_USER_AGENT,
+            "max_tokens": PINNED_MAX_TOKENS,
         },
         "route_matches_pinned": route_matches_pinned(api_base, model),
         "corpus": {
@@ -1265,6 +1279,10 @@ def is_complete(counts: dict[str, int], metadata: dict[str, Any]) -> bool:  # no
     if not route_matches_pinned(
         str(metadata.get("api_base", PINNED_API_BASE)), str(metadata.get("model", ""))
     ):
+        return False
+    if metadata.get("user_agent") != PINNED_USER_AGENT:
+        return False
+    if metadata.get("max_tokens") != PINNED_MAX_TOKENS:
         return False
     if metadata.get("dry_run"):
         return True
@@ -1566,6 +1584,13 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
                 f"\n[ERROR] route does not match the pinned route: api_base={api_base!r} "
                 f"model={model!r}; require api_base={PINNED_API_BASE!r} "
                 f"host={PINNED_API_HOST!r} model={PINNED_MODEL!r}."
+            )
+            return 1
+        user_agent = os.environ.get("SAGAWARD_LLM_USER_AGENT")
+        if user_agent and user_agent != PINNED_USER_AGENT:
+            print(
+                "\n[ERROR] SAGAWARD_LLM_USER_AGENT does not match the pinned Autopilot "
+                f"User-Agent: {PINNED_USER_AGENT!r}."
             )
             return 1
         if not _api_key():

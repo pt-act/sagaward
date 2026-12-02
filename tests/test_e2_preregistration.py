@@ -199,6 +199,8 @@ def _meta(**overrides: Any) -> dict[str, Any]:
         "model": runner.PINNED_MODEL,
         "api_base": runner.PINNED_API_BASE,
         "api_base_host": runner.PINNED_API_HOST,
+        "user_agent": runner.PINNED_USER_AGENT,
+        "max_tokens": runner.PINNED_MAX_TOKENS,
         "dry_run": False,
         "preregistration_locked": True,
         "locked_preregistration": {"present": True},
@@ -258,8 +260,10 @@ def test_complete_requires_pinned_route() -> None:
     assert runner.is_complete(counts, _meta(model="openai/gpt-4o")) is False
     assert runner.is_complete(counts, _meta(provider="agentrouter")) is False
     assert runner.is_complete(counts, _meta(api_base_host="example.com")) is False
+    assert runner.is_complete(counts, _meta(user_agent="curl/8.0")) is False
+    assert runner.is_complete(counts, _meta(max_tokens=1024)) is False
     # A different path on the pinned host is not the pinned route.
-    assert runner.is_complete(counts, _meta(api_base="https://api.runcrate.ai/v2")) is False
+    assert runner.is_complete(counts, _meta(api_base="https://api.dl.new/v2")) is False
     # The superseded OpenRouter/Haiku route is not the pinned route.
     assert (
         runner.is_complete(
@@ -371,12 +375,14 @@ def test_locked_addendum_requires_a_filled_lock_field(tmp_path: Path) -> None:
 # ─── Pinned-route gate ────────────────────────────────────────────────────────
 
 
-def test_pinned_route_constants_are_the_runcrate_route() -> None:
-    assert runner.PINNED_PROVIDER == "runcrate"
-    assert runner.PINNED_MODEL == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-    assert runner.PINNED_API_BASE == "https://api.runcrate.ai/v1"
-    assert runner.PINNED_API_HOST == "api.runcrate.ai"
-    assert runner.PINNED_API_KEY_ENV == "RUNCRATE_API_KEY"
+def test_pinned_route_constants_are_the_autopilot_route() -> None:
+    assert runner.PINNED_PROVIDER == "autopilot"
+    assert runner.PINNED_MODEL == "deepseek/deepseek-v4.1-flash-1017"
+    assert runner.PINNED_API_BASE == "https://api.dl.new/v1"
+    assert runner.PINNED_API_HOST == "api.dl.new"
+    assert runner.PINNED_API_KEY_ENV == "DL_API_KEY"
+    assert runner.PINNED_USER_AGENT.startswith("autopilot/")
+    assert runner.PINNED_MAX_TOKENS == 4096
 
 
 def test_route_gate_requires_exact_pinned_base() -> None:
@@ -399,37 +405,47 @@ def test_route_gate_rejects_the_former_openrouter_haiku_route() -> None:
     )
 
 
+def test_route_gate_rejects_the_former_runcrate_route() -> None:
+    assert (
+        runner.route_matches_pinned(
+            "https://api.runcrate.ai/v1", "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+        )
+        is False
+    )
+
+
 def test_route_gate_rejects_a_wrong_model() -> None:
     for model in (
         "openai/gpt-4o",
         "anthropic/claude-haiku-4-5",
         "deepseek-ai/DeepSeek-V4.1-Flash",
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
         "deepseek-ai/deepseek-v4.1-flash-1017",
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017:free",
-        "deepseek-ai/DeepSeek-V4.1-Flash-1017 ",
+        "deepseek/deepseek-v4.1-flash-1017:free",
+        "deepseek/deepseek-v4.1-flash-1017 ",
     ):
         assert runner.route_matches_pinned(runner.PINNED_API_BASE, model) is False
 
 
 def test_route_gate_rejects_a_wrong_api_path() -> None:
     for api_base in (
-        "https://api.runcrate.ai/v2",
-        "https://api.runcrate.ai/v1/chat",
-        "https://api.runcrate.ai/v1/chat/completions",
-        "https://api.runcrate.ai",
-        "http://api.runcrate.ai/v1",
+        "https://api.dl.new/v2",
+        "https://api.dl.new/v1/chat",
+        "https://api.dl.new/v1/chat/completions",
+        "https://api.dl.new",
+        "http://api.dl.new/v1",
     ):
         assert runner.route_matches_pinned(api_base, runner.PINNED_MODEL) is False
 
 
 def test_route_gate_rejects_a_look_alike_host() -> None:
     for api_base in (
-        "https://api.runcrate.ai.evil.test/v1",
-        "https://api.runcrate.ai@evil.test/v1",
-        "https://evil.test/api.runcrate.ai/v1",
-        "https://api-runcrate.ai/v1",
-        "https://api.runcrate.ai:8443/v1",
-        "https://runcrate.ai/v1",
+        "https://api.dl.new.evil.test/v1",
+        "https://api.dl.new@evil.test/v1",
+        "https://evil.test/api.dl.new/v1",
+        "https://api-dl.new/v1",
+        "https://api.dl.new:8443/v1",
+        "https://dl.new/v1",
     ):
         assert runner.route_matches_pinned(api_base, runner.PINNED_MODEL) is False
 
@@ -516,9 +532,9 @@ def test_real_main_refuses_missing_addendum_before_smoke(
     [
         ("SAGAWARD_LLM", "openai/gpt-4o"),
         ("SAGAWARD_LLM", "anthropic/claude-haiku-4-5"),
-        ("LLM_API_BASE", "https://api.runcrate.ai/v2"),
+        ("LLM_API_BASE", "https://api.dl.new/v2"),
         ("LLM_API_BASE", "https://openrouter.ai/api/v1"),
-        ("LLM_API_BASE", "https://api.runcrate.ai.evil.test/v1"),
+        ("LLM_API_BASE", "https://api.dl.new.evil.test/v1"),
     ],
     ids=[
         "model-mismatch",
@@ -543,15 +559,20 @@ def test_real_main_refuses_route_mismatch_before_smoke(
 
 
 _CREDENTIAL_ENV_VARS = (
-    "RUNCRATE_API_KEY",
+    "DL_API_KEY",
     "LLM_API_KEY",
     "OPENROUTER_API_KEY",
     "OPENAI_API_KEY",
 )
-_FALLBACK_CREDENTIAL_ENV_VARS = ("LLM_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY")
+_FALLBACK_CREDENTIAL_ENV_VARS = (
+    "LLM_API_KEY",
+    "OPENROUTER_API_KEY",
+    "OPENAI_API_KEY",
+    "RUNCRATE_API_KEY",
+)
 
 
-def test_real_main_refuses_missing_runcrate_key_before_smoke(
+def test_real_main_refuses_missing_autopilot_key_before_smoke(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """No credential: refuse before Docker/smoke/pairs and write no artifact."""
@@ -565,17 +586,17 @@ def test_real_main_refuses_missing_runcrate_key_before_smoke(
     assert runner.main(["--output", str(output), "--preregistration", str(addendum)]) == 1
     assert not output.exists()
     assert not output.with_suffix(".csv").exists()
-    assert "RUNCRATE_API_KEY" in capsys.readouterr().out
+    assert "DL_API_KEY" in capsys.readouterr().out
 
 
 def test_real_main_refuses_fallback_only_key_before_smoke(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Another provider's key must never be sent to the Runcrate host."""
+    """Another provider's key must never be sent to the Autopilot host."""
     addendum = _real_run_env(
         tmp_path, monkeypatch, addendum_text=_LOCKED_ADDENDUM, forbid_api_key=False
     )
-    monkeypatch.setenv("RUNCRATE_API_KEY", "")
+    monkeypatch.setenv("DL_API_KEY", "")
     for name in _FALLBACK_CREDENTIAL_ENV_VARS:
         monkeypatch.setenv(name, f"dummy-{name.lower()}")
     output = tmp_path / "out.json"
@@ -584,7 +605,7 @@ def test_real_main_refuses_fallback_only_key_before_smoke(
     assert not output.exists()
     assert not output.with_suffix(".csv").exists()
     stdout = capsys.readouterr().out
-    assert "RUNCRATE_API_KEY" in stdout
+    assert "DL_API_KEY" in stdout
     assert "dummy-" not in stdout
 
 
@@ -597,27 +618,27 @@ def test_api_key_resolution_ignores_other_provider_keys(
         monkeypatch.setenv(name, f"dummy-{name.lower()}")
     assert runner._api_key() == ""
 
-    monkeypatch.setenv("RUNCRATE_API_KEY", "   ")
+    monkeypatch.setenv("DL_API_KEY", "   ")
     assert runner._api_key() == ""
-    monkeypatch.setenv("RUNCRATE_API_KEY", "runcrate-key")
-    assert runner._api_key() == "runcrate-key"
+    monkeypatch.setenv("DL_API_KEY", "autopilot-key")
+    assert runner._api_key() == "autopilot-key"
 
 
 @pytest.mark.parametrize("value", [" ", "\t", "SENTINEL X", "SENTINEL\nX", "SENTINEL\rX"])
 def test_api_key_rejects_whitespace_and_nonprintable(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
-    monkeypatch.setenv("RUNCRATE_API_KEY", value)
+    monkeypatch.setenv("DL_API_KEY", value)
     assert runner._api_key() == ""
 
 
-def test_real_main_refuses_malformed_runcrate_key_before_smoke(
+def test_real_main_refuses_malformed_autopilot_key_before_smoke(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     addendum = _real_run_env(
         tmp_path, monkeypatch, addendum_text=_LOCKED_ADDENDUM, forbid_api_key=False
     )
-    monkeypatch.setenv("RUNCRATE_API_KEY", "SENTINEL\nX")
+    monkeypatch.setenv("DL_API_KEY", "SENTINEL\nX")
     for name in _FALLBACK_CREDENTIAL_ENV_VARS:
         monkeypatch.setenv(name, f"dummy-{name.lower()}")
     output = tmp_path / "out.json"
@@ -626,7 +647,7 @@ def test_real_main_refuses_malformed_runcrate_key_before_smoke(
     assert not output.exists()
     assert not output.with_suffix(".csv").exists()
     stdout = capsys.readouterr().out
-    assert "RUNCRATE_API_KEY" in stdout
+    assert "DL_API_KEY" in stdout
     assert "SENTINEL" not in stdout
 
 
@@ -635,22 +656,22 @@ def test_llm_call_refuses_fallback_only_key(monkeypatch: pytest.MonkeyPatch) -> 
         monkeypatch.delenv(name, raising=False)
     for name in _FALLBACK_CREDENTIAL_ENV_VARS:
         monkeypatch.setenv(name, f"dummy-{name.lower()}")
-    monkeypatch.setenv("RUNCRATE_API_KEY", "")
+    monkeypatch.setenv("DL_API_KEY", "")
 
     def _unexpected_request(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("fallback credential reached the request path")
 
     monkeypatch.setattr(runner, "_urlopen_no_redirect", _unexpected_request)
-    with pytest.raises(RuntimeError, match="RUNCRATE_API_KEY"):
+    with pytest.raises(RuntimeError, match="DL_API_KEY"):
         runner._llm_call("hello")
 
 
-def test_llm_call_missing_key_error_names_the_runcrate_variable(
+def test_llm_call_missing_key_error_names_the_autopilot_variable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name in _CREDENTIAL_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
-    with pytest.raises(RuntimeError, match="RUNCRATE_API_KEY"):
+    with pytest.raises(RuntimeError, match="DL_API_KEY"):
         runner._llm_call("hello")
 
 
@@ -658,11 +679,11 @@ def test_runner_source_embeds_no_credential_literal() -> None:
     source = _RUNNER_PATH.read_text(encoding="utf-8")
     assert re.search(r"\b[0-9a-f]{32,}\b", source) is None
     assert "rc_live_" not in source
-    assert "RUNCRATE_API_KEY" in source
+    assert "DL_API_KEY" in source
 
 
 class _FakeResponse:
-    def __init__(self, payload: dict[str, Any]) -> None:
+    def __init__(self, payload: dict[str, Any] | bytes) -> None:
         self._payload = payload
 
     def __enter__(self) -> Self:
@@ -672,6 +693,8 @@ class _FakeResponse:
         return None
 
     def read(self) -> bytes:
+        if isinstance(self._payload, bytes):
+            return self._payload
         return json.dumps(self._payload).encode()
 
 
@@ -688,7 +711,7 @@ def _capture_llm_request(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(runner, "_urlopen_no_redirect", _urlopen)
     for name in _CREDENTIAL_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("RUNCRATE_API_KEY", "dummy-key")
+    monkeypatch.setenv("DL_API_KEY", "dummy-key")
     monkeypatch.delenv("LLM_API_BASE", raising=False)
     monkeypatch.delenv("SAGAWARD_LLM", raising=False)
     monkeypatch.delenv("SAGAWARD_LLM_USER_AGENT", raising=False)
@@ -698,8 +721,8 @@ def _capture_llm_request(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def test_dry_run_never_persists_or_prints_the_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sentinel = "SENTINEL-RUNCRATE-KEY-NOT-A-REAL-TOKEN"
-    monkeypatch.setenv("RUNCRATE_API_KEY", sentinel)
+    sentinel = "SENTINEL-AUTOPILOT-KEY-NOT-A-REAL-TOKEN"
+    monkeypatch.setenv("DL_API_KEY", sentinel)
     monkeypatch.delenv("LLM_API_BASE", raising=False)
     monkeypatch.delenv("SAGAWARD_LLM", raising=False)
 
@@ -716,8 +739,8 @@ def test_dry_run_never_persists_or_prints_the_key(
 
 
 def test_metadata_never_persists_the_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sentinel = "SENTINEL-RUNCRATE-KEY-NOT-A-REAL-TOKEN"
-    monkeypatch.setenv("RUNCRATE_API_KEY", sentinel)
+    sentinel = "SENTINEL-AUTOPILOT-KEY-NOT-A-REAL-TOKEN"
+    monkeypatch.setenv("DL_API_KEY", sentinel)
     monkeypatch.delenv("LLM_API_BASE", raising=False)
     monkeypatch.delenv("SAGAWARD_LLM", raising=False)
     preregistration = tmp_path / "addendum.md"
@@ -739,8 +762,8 @@ def test_metadata_never_persists_the_key(tmp_path: Path, monkeypatch: pytest.Mon
 def test_smoke_failure_never_prints_the_key(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sentinel = "SENTINEL-RUNCRATE-KEY-NOT-A-REAL-TOKEN"
-    monkeypatch.setenv("RUNCRATE_API_KEY", sentinel)
+    sentinel = "SENTINEL-AUTOPILOT-KEY-NOT-A-REAL-TOKEN"
+    monkeypatch.setenv("DL_API_KEY", sentinel)
 
     def _fail_request(*_args: Any, **_kwargs: Any) -> Any:
         raise RuntimeError("boom")
@@ -754,8 +777,8 @@ def test_smoke_failure_never_prints_the_key(
 def test_smoke_error_redacts_key_from_exception(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    sentinel = "SENTINEL-RUNCRATE-KEY-NOT-A-REAL-TOKEN"
-    monkeypatch.setenv("RUNCRATE_API_KEY", sentinel)
+    sentinel = "SENTINEL-AUTOPILOT-KEY-NOT-A-REAL-TOKEN"
+    monkeypatch.setenv("DL_API_KEY", sentinel)
 
     def _fail_request(*_args: Any, **_kwargs: Any) -> Any:
         raise ValueError(f"invalid Bearer {sentinel}")
@@ -770,7 +793,7 @@ def test_smoke_error_redacts_key_from_exception(
 
 def test_redaction_covers_escaped_malformed_key(monkeypatch: pytest.MonkeyPatch) -> None:
     key = "SENTINEL\nX"
-    monkeypatch.setenv("RUNCRATE_API_KEY", key)
+    monkeypatch.setenv("DL_API_KEY", key)
     message = f"Invalid header value b'Bearer {key}'"
 
     redacted = runner._redact_api_key(message)
@@ -781,13 +804,13 @@ def test_redaction_covers_escaped_malformed_key(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_malformed_key_never_reaches_the_request_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("RUNCRATE_API_KEY", "SENTINEL\nX")
+    monkeypatch.setenv("DL_API_KEY", "SENTINEL\nX")
 
     def _unexpected_request(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("malformed credential reached the request path")
 
     monkeypatch.setattr(runner, "_urlopen_no_redirect", _unexpected_request)
-    with pytest.raises(RuntimeError, match="RUNCRATE_API_KEY"):
+    with pytest.raises(RuntimeError, match="DL_API_KEY"):
         runner._llm_call("hello")
 
 
@@ -803,10 +826,14 @@ def test_llm_call_uses_bearer_json_and_the_pinned_endpoint(
 
     assert runner._llm_call("hello") == "ok"
 
-    assert captured["url"] == "https://api.runcrate.ai/v1/chat/completions"
+    assert captured["url"] == "https://api.dl.new/v1/chat/completions"
     assert captured["headers"]["authorization"] == "Bearer dummy-key"
     assert captured["headers"]["content-type"] == "application/json"
-    assert captured["body"]["model"] == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    assert captured["headers"]["user-agent"] == runner.PINNED_USER_AGENT
+    assert captured["headers"]["x-request-id"].startswith("sagaward-e2-")
+    assert captured["body"]["model"] == "deepseek/deepseek-v4.1-flash-1017"
+    assert "stream" not in captured["body"]
+    assert captured["body"]["max_tokens"] == 4096
 
 
 def test_llm_call_sends_no_openrouter_attribution_headers(
@@ -818,22 +845,34 @@ def test_llm_call_sends_no_openrouter_attribution_headers(
 
     assert "http-referer" not in captured["headers"]
     assert "x-title" not in captured["headers"]
-    # No User-Agent is invented when the optional override is unset.
-    assert "user-agent" not in captured["headers"]
+    assert captured["headers"]["user-agent"] == runner.PINNED_USER_AGENT
 
 
-def test_llm_call_preserves_the_optional_user_agent_override(
+def test_llm_call_ignores_user_agent_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured = _capture_llm_request(monkeypatch)
-    monkeypatch.setenv("SAGAWARD_LLM_USER_AGENT", "sagaward-e2/1.0")
+    monkeypatch.setenv("SAGAWARD_LLM_USER_AGENT", "curl/8.0")
 
     runner._llm_call("hello")
 
-    assert captured["headers"]["user-agent"] == "sagaward-e2/1.0"
+    assert captured["headers"]["user-agent"] == runner.PINNED_USER_AGENT
     assert captured["headers"]["authorization"] == "Bearer dummy-key"
     assert "http-referer" not in captured["headers"]
     assert "x-title" not in captured["headers"]
+
+
+def test_real_main_refuses_user_agent_override_before_smoke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    addendum = _real_run_env(tmp_path, monkeypatch, addendum_text=_LOCKED_ADDENDUM)
+    monkeypatch.setenv("SAGAWARD_LLM_USER_AGENT", "curl/8.0")
+    output = tmp_path / "out.json"
+
+    assert runner.main(["--output", str(output), "--preregistration", str(addendum)]) == 1
+    assert not output.exists()
+    assert not output.with_suffix(".csv").exists()
+    assert "SAGAWARD_LLM_USER_AGENT" in capsys.readouterr().out
 
 
 def test_llm_call_never_echoes_the_credential_in_the_body(
@@ -844,6 +883,40 @@ def test_llm_call_never_echoes_the_credential_in_the_body(
     runner._llm_call("hello")
 
     assert "dummy-key" not in json.dumps(captured["body"])
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"", b'{"choices":[{"message":{"content":""}}]}'],
+    ids=["empty-body", "empty-content"],
+)
+def test_llm_call_rejects_empty_model_response(monkeypatch: pytest.MonkeyPatch, raw: bytes) -> None:
+    monkeypatch.setenv("DL_API_KEY", "dummy-key")
+    monkeypatch.delenv("LLM_API_BASE", raising=False)
+    monkeypatch.delenv("SAGAWARD_LLM", raising=False)
+    monkeypatch.setattr(
+        runner,
+        "_urlopen_no_redirect",
+        lambda *_args, **_kwargs: _FakeResponse(raw),
+    )
+
+    with pytest.raises(RuntimeError, match="empty model response"):
+        runner._llm_call("hello")
+
+
+def test_llm_call_rejects_truncated_model_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DL_API_KEY", "dummy-key")
+    monkeypatch.delenv("LLM_API_BASE", raising=False)
+    monkeypatch.delenv("SAGAWARD_LLM", raising=False)
+    raw = b'{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}'
+    monkeypatch.setattr(
+        runner,
+        "_urlopen_no_redirect",
+        lambda *_args, **_kwargs: _FakeResponse(raw),
+    )
+
+    with pytest.raises(RuntimeError, match="truncated model response"):
+        runner._llm_call("hello")
 
 
 def test_real_main_writes_incomplete_artifact_and_returns_nonzero(
@@ -1408,8 +1481,8 @@ def test_run_pair_fails_closed_on_m4_patched_parse_error(
 
 
 def test_run_pair_error_redacts_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    sentinel = "SENTINEL-RUNCRATE-KEY-NOT-A-REAL-TOKEN"
-    monkeypatch.setenv("RUNCRATE_API_KEY", sentinel)
+    sentinel = "SENTINEL-AUTOPILOT-KEY-NOT-A-REAL-TOKEN"
+    monkeypatch.setenv("DL_API_KEY", sentinel)
     pair = _corpus_pair("openwebui-idor-memories")
     _patch_fixture_lifecycle(monkeypatch)
     monkeypatch.setattr(
