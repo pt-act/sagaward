@@ -22,6 +22,9 @@ deltas:
 5. SGL-S0: inject SAGAWARD_EGRESS_ENFORCE + SAGAWARD_SCOPE_RULES into the
    container environment when governance is active so the egress-enforcer
    entrypoint and decision proxy load the correct engagement context.
+6. Fail closed on a missing image: never pull by tag. A missing image is pulled
+   only when its reference carries a valid ``@sha256:`` digest (S-9 runtime
+   parity with the installer).
 
 Pinned to ``openai-agents==0.14.6``. Bumping the SDK requires
 re-merging the parent body. Track upstream for an injection hook.
@@ -47,7 +50,6 @@ from agents.sandbox.session.sandbox_session import SandboxSession
 from docker import errors as docker_errors  # type: ignore[import-untyped, unused-ignore]
 from docker.models.containers import Container  # type: ignore[import-untyped, unused-ignore]
 from docker.types import Mount  # type: ignore[import-untyped, unused-ignore]
-from docker.utils import parse_repository_tag  # type: ignore[import-untyped, unused-ignore]
 
 from sagaward.core.isolation import (
     capabilities_for,
@@ -55,6 +57,7 @@ from sagaward.core.isolation import (
     quarantine_mount,
     validate_mount_options,
 )
+from sagaward.runtime.image_policy import pull_decision
 
 
 logger = logging.getLogger(__name__)
@@ -85,8 +88,11 @@ class SagawardDockerSandboxClient(DockerSandboxClient):
         # ----- BEGIN VERBATIM COPY of DockerSandboxClient._create_container -----
         # SDK ref: src/agents/sandbox/sandboxes/docker.py:1434-1477 (v0.14.6).
         if not self.image_exists(image):
-            repo, tag = parse_repository_tag(image)
-            self.docker_client.images.pull(repo, tag=tag or None, all_tags=False)
+            # Sagaward delta: fail closed on a missing image. ``pull_decision``
+            # raises for a tag-only reference (remote or slash-less local) and
+            # returns ``"pull"`` only for a digest-pinned reference.
+            pull_decision(image)
+            self.docker_client.images.pull(image, all_tags=False)
 
         assert self.image_exists(image)
         environment: dict[str, str] | None = None
@@ -137,9 +143,8 @@ class SagawardDockerSandboxClient(DockerSandboxClient):
         # through mode (existing behaviour preserved).
         enforce = os.environ.get("SAGAWARD_EGRESS_ENFORCE", "0")
         if enforce == "1":
-            env: dict[str, str] = create_kwargs.get("environment") or {}
-            if not isinstance(env, dict):
-                env = dict(env)
+            env_value = create_kwargs.get("environment") or {}
+            env: dict[str, str] = env_value if isinstance(env_value, dict) else dict(env_value)
             env.setdefault("SAGAWARD_EGRESS_ENFORCE", "1")
             scope_rules = os.environ.get("SAGAWARD_SCOPE_RULES", "")
             env.setdefault("SAGAWARD_SCOPE_RULES", scope_rules)
@@ -216,7 +221,7 @@ class SagawardDockerSandboxClient(DockerSandboxClient):
             container = self.docker_client.containers.get(container_id)
             exit_code, output = container.exec_run(f"cat {path}", stdout=True, stderr=True)
             if exit_code == 0:
-                return output.decode("utf-8", errors="replace")
+                return str(output.decode("utf-8", errors="replace"))
         except Exception:  # noqa: BLE001 - health ingest is best-effort
             logger.debug("target-health read failed", exc_info=True)
         return ""

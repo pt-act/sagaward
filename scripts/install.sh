@@ -1,10 +1,22 @@
 #!/usr/bin/env bash
+#
+# Sagaward source-local installer.
+#
+# Sagaward publishes no release binaries. This installer never downloads or
+# executes remote code. It locates the checkout that contains it, verifies the
+# locked source tree, and installs the CLI from that tree with `uv sync --locked`.
+#
+# Sandbox images are local-first: the default is the locally built
+# `sagaward-sandbox:latest`. A remote SAGAWARD_IMAGE is accepted only when it is
+# pinned by an `@sha256:` digest; tag-only remote references fail closed.
 
 set -euo pipefail
 
-APP=sagaward
-REPO="pt-act/sagaward"
-SAGAWARD_IMAGE="ghcr.io/pt-act/sagaward-sandbox:1.4.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+DEFAULT_IMAGE="sagaward-sandbox:latest"
+SAGAWARD_IMAGE="${SAGAWARD_IMAGE:-$DEFAULT_IMAGE}"
 
 MUTED='\033[0;2m'
 RED='\033[0;31m'
@@ -13,338 +25,86 @@ YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
-requested_version=${VERSION:-}
-SKIP_DOWNLOAD=false
-
-raw_os=$(uname -s)
-os=$(echo "$raw_os" | tr '[:upper:]' '[:lower:]')
-case "$raw_os" in
-  Darwin*) os="macos" ;;
-  Linux*) os="linux" ;;
-  MINGW*|MSYS*|CYGWIN*) os="windows" ;;
-esac
-
-arch=$(uname -m)
-if [[ "$arch" == "aarch64" ]]; then
-  arch="arm64"
-fi
-if [[ "$arch" == "x86_64" ]]; then
-  arch="x86_64"
-fi
-
-if [ "$os" = "macos" ] && [ "$arch" = "x86_64" ]; then
-  rosetta_flag=$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)
-  if [ "$rosetta_flag" = "1" ]; then
-    arch="arm64"
-  fi
-fi
-
-combo="$os-$arch"
-case "$combo" in
-  linux-x86_64|macos-x86_64|macos-arm64|windows-x86_64)
-    ;;
-  *)
-    echo -e "${RED}Unsupported OS/Arch: $os/$arch${NC}"
+info() { printf '%b%s%b\n' "$MUTED" "$*" "$NC"; }
+ok() { printf '%b%s%b\n' "$GREEN" "$*" "$NC"; }
+warn() { printf '%b%s%b\n' "$YELLOW" "$*" "$NC"; }
+fail() {
+    printf '%b%s%b\n' "$RED" "$*" "$NC" >&2
     exit 1
-    ;;
-esac
-
-archive_ext=".tar.gz"
-if [ "$os" = "windows" ]; then
-  archive_ext=".zip"
-fi
-
-target="$os-$arch"
-
-if [ "$os" = "linux" ]; then
-    if ! command -v tar >/dev/null 2>&1; then
-         echo -e "${RED}Error: 'tar' is required but not installed.${NC}"
-         exit 1
-    fi
-fi
-
-if [ "$os" = "windows" ]; then
-    if ! command -v unzip >/dev/null 2>&1; then
-        echo -e "${RED}Error: 'unzip' is required but not installed.${NC}"
-        exit 1
-    fi
-fi
-
-INSTALL_DIR=$HOME/.sagaward/bin
-mkdir -p "$INSTALL_DIR"
-
-if [ -z "$requested_version" ]; then
-    specific_version=$(curl -s "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
-    if [[ $? -ne 0 || -z "$specific_version" ]]; then
-        echo -e "${RED}Failed to fetch version information${NC}"
-        exit 1
-    fi
-else
-    specific_version=$requested_version
-fi
-
-filename="$APP-${specific_version}-${target}${archive_ext}"
-url="https://github.com/$REPO/releases/download/v${specific_version}/$filename"
-
-print_message() {
-    local level=$1
-    local message=$2
-    local color=""
-    case $level in
-        info) color="${NC}" ;;
-        success) color="${GREEN}" ;;
-        warning) color="${YELLOW}" ;;
-        error) color="${RED}" ;;
-    esac
-    echo -e "${color}${message}${NC}"
 }
 
-check_existing_installation() {
-    local found_paths=()
-    while IFS= read -r -d '' path; do
-        found_paths+=("$path")
-    done < <(which -a sagaward 2>/dev/null | tr '\n' '\0' || true)
+require_source_checkout() {
+    local pyproject="$PROJECT_ROOT/pyproject.toml"
+    local lockfile="$PROJECT_ROOT/uv.lock"
 
-    if [ ${#found_paths[@]} -gt 0 ]; then
-        for path in "${found_paths[@]}"; do
-            if [[ ! -e "$path" ]] || [[ "$path" == "$INSTALL_DIR/sagaward"* ]]; then
-                continue
-            fi
-
-            if [[ -n "$path" ]]; then
-                echo -e "${MUTED}Found existing sagaward at: ${NC}$path"
-
-                if [[ "$path" == *".local/bin"* ]]; then
-                    echo -e "${MUTED}Removing old pipx installation...${NC}"
-                    if command -v pipx >/dev/null 2>&1; then
-                        pipx uninstall sagaward 2>/dev/null || true
-                    fi
-                    rm -f "$path" 2>/dev/null || true
-                elif [[ -L "$path" || -f "$path" ]]; then
-                    echo -e "${MUTED}Removing old installation...${NC}"
-                    rm -f "$path" 2>/dev/null || true
-                fi
-            fi
-        done
+    if [[ ! -f "$pyproject" || ! -f "$lockfile" ]]; then
+        fail "Refusing to install: $PROJECT_ROOT is not a Sagaward source checkout (pyproject.toml and uv.lock are required)."
+    fi
+    if ! grep -qE '^name[[:space:]]*=[[:space:]]*"sagaward"' "$pyproject"; then
+        fail "Refusing to install: $pyproject does not declare the sagaward project."
     fi
 }
 
-check_version() {
-    check_existing_installation
-
-    if [[ -x "$INSTALL_DIR/sagaward" ]]; then
-        installed_version=$("$INSTALL_DIR/sagaward" --version 2>/dev/null | awk '{print $2}' || echo "")
-        if [[ "$installed_version" == "$specific_version" ]]; then
-            print_message info "${GREEN}✓ Sagaward ${NC}$specific_version${GREEN} already installed${NC}"
-            SKIP_DOWNLOAD=true
-        elif [[ -n "$installed_version" ]]; then
-            print_message info "${MUTED}Installed: ${NC}$installed_version ${MUTED}→ Upgrading to ${NC}$specific_version"
-        fi
+require_uv() {
+    if ! command -v uv >/dev/null 2>&1; then
+        fail "uv is required but was not found on PATH. Install uv (https://docs.astral.sh/uv/) and re-run."
     fi
 }
 
-download_and_install() {
-    print_message info "\n${CYAN}🦉 Installing Sagaward${NC} ${MUTED}version: ${NC}$specific_version"
-    print_message info "${MUTED}Platform: ${NC}$target\n"
-
-    local tmp_dir=$(mktemp -d)
-    cd "$tmp_dir"
-
-    echo -e "${MUTED}Downloading...${NC}"
-    curl -# -L -o "$filename" "$url"
-
-    if [ ! -f "$filename" ]; then
-        echo -e "${RED}Download failed${NC}"
-        exit 1
+install_from_source() {
+    info "Installing Sagaward from the local checkout at $PROJECT_ROOT"
+    if ! uv sync --locked --project "$PROJECT_ROOT"; then
+        fail "uv sync --locked failed: the checkout does not match uv.lock. Refusing to install an unlocked tree."
     fi
-
-    echo -e "${MUTED}Extracting...${NC}"
-    if [ "$os" = "windows" ]; then
-        unzip -q "$filename"
-        mv "sagaward-${specific_version}-${target}.exe" "$INSTALL_DIR/sagaward.exe"
-    else
-        tar -xzf "$filename"
-        mv "sagaward-${specific_version}-${target}" "$INSTALL_DIR/sagaward"
-        chmod 755 "$INSTALL_DIR/sagaward"
-    fi
-
-    cd - > /dev/null
-    rm -rf "$tmp_dir"
-
-    echo -e "${GREEN}✓ Sagaward installed to $INSTALL_DIR${NC}"
+    ok "Sagaward installed from source (locked)."
 }
 
-check_docker() {
-    echo ""
+is_remote_image() {
+    # A reference with a registry/repository path is remote; a bare name:tag is local.
+    [[ "$1" == */* ]]
+}
+
+check_sandbox_image() {
+    local image="$SAGAWARD_IMAGE"
+
     if ! command -v docker >/dev/null 2>&1; then
-        echo -e "${YELLOW}⚠ Docker not found${NC}"
-        echo -e "${MUTED}Sagaward requires Docker to run the security sandbox.${NC}"
-        echo -e "${MUTED}Please install Docker: ${NC}https://docs.docker.com/get-docker/"
-        echo ""
-        return 1
+        warn "Docker not found; skipping the sandbox image check."
+        return 0
     fi
 
-    if ! docker info >/dev/null 2>&1; then
-        echo -e "${YELLOW}⚠ Docker daemon not running${NC}"
-        echo -e "${MUTED}Please start Docker and run: ${NC}docker pull $SAGAWARD_IMAGE"
-        echo ""
-        return 1
-    fi
-
-    echo -e "${MUTED}Checking for sandbox image...${NC}"
-    if docker image inspect "$SAGAWARD_IMAGE" >/dev/null 2>&1; then
-        echo -e "${GREEN}✓ Sandbox image already available${NC}"
-    else
-        echo -e "${MUTED}Pulling sandbox image (this may take a few minutes)...${NC}"
-        if docker pull "$SAGAWARD_IMAGE"; then
-            echo -e "${GREEN}✓ Sandbox image pulled successfully${NC}"
+    if is_remote_image "$image"; then
+        if [[ "$image" != *"@sha256:"* ]]; then
+            fail "Refusing remote image '$image': a remote SAGAWARD_IMAGE must be pinned by an @sha256: digest."
+        fi
+        if docker image inspect "$image" >/dev/null 2>&1; then
+            ok "Sandbox image available: $image"
         else
-            echo -e "${YELLOW}⚠ Failed to pull sandbox image${NC}"
-            echo -e "${MUTED}You can pull it manually later: ${NC}docker pull $SAGAWARD_IMAGE"
+            info "Pulling digest-pinned sandbox image $image"
+            docker pull "$image" || fail "Failed to pull digest-pinned image $image"
         fi
+        return 0
     fi
-    return 0
-}
 
-add_to_path() {
-    local config_file=$1
-    local command=$2
-
-    if grep -Fxq "$command" "$config_file" 2>/dev/null; then
-        print_message info "${MUTED}PATH already configured in ${NC}$config_file"
-    elif [[ -w $config_file ]]; then
-        echo -e "\n# sagaward" >> "$config_file"
-        echo "$command" >> "$config_file"
-        print_message info "${MUTED}Successfully added ${NC}sagaward ${MUTED}to \$PATH in ${NC}$config_file"
+    if docker image inspect "$image" >/dev/null 2>&1; then
+        ok "Sandbox image available: $image"
     else
-        print_message warning "Manually add the directory to $config_file (or similar):"
-        print_message info "  $command"
+        warn "Local sandbox image '$image' is not built."
+        info "Build it from this checkout with: ./scripts/docker.sh dev"
+        info "Sagaward will not pull a tag-only remote image automatically."
     fi
 }
 
-setup_path() {
-    XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
-    current_shell=$(basename "$SHELL")
+main() {
+    require_source_checkout
+    require_uv
+    install_from_source
+    check_sandbox_image
 
-    case $current_shell in
-        fish)
-            config_files="$HOME/.config/fish/config.fish"
-            ;;
-        zsh)
-            config_files="${ZDOTDIR:-$HOME}/.zshrc ${ZDOTDIR:-$HOME}/.zshenv $XDG_CONFIG_HOME/zsh/.zshrc $XDG_CONFIG_HOME/zsh/.zshenv"
-            ;;
-        bash)
-            config_files="$HOME/.bashrc $HOME/.bash_profile $HOME/.profile $XDG_CONFIG_HOME/bash/.bashrc $XDG_CONFIG_HOME/bash/.bash_profile"
-            ;;
-        ash)
-            config_files="$HOME/.ashrc $HOME/.profile /etc/profile"
-            ;;
-        sh)
-            config_files="$HOME/.ashrc $HOME/.profile /etc/profile"
-            ;;
-        *)
-            config_files="$HOME/.bashrc $HOME/.bash_profile $XDG_CONFIG_HOME/bash/.bashrc $XDG_CONFIG_HOME/bash/.bash_profile"
-            ;;
-    esac
-
-    config_file=""
-    for file in $config_files; do
-        if [[ -f $file ]]; then
-            config_file=$file
-            break
-        fi
-    done
-
-    if [[ -z $config_file ]]; then
-        print_message warning "No config file found for $current_shell. You may need to manually add to PATH:"
-        print_message info "  export PATH=$INSTALL_DIR:\$PATH"
-    elif [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
-        case $current_shell in
-            fish)
-                add_to_path "$config_file" "fish_add_path $INSTALL_DIR"
-                ;;
-            zsh)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
-                ;;
-            bash)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
-                ;;
-            ash)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
-                ;;
-            sh)
-                add_to_path "$config_file" "export PATH=$INSTALL_DIR:\$PATH"
-                ;;
-            *)
-                export PATH=$INSTALL_DIR:$PATH
-                print_message warning "Manually add the directory to $config_file (or similar):"
-                print_message info "  export PATH=$INSTALL_DIR:\$PATH"
-                ;;
-        esac
-    fi
-
-    if [ -n "${GITHUB_ACTIONS-}" ] && [ "${GITHUB_ACTIONS}" == "true" ]; then
-        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
-        print_message info "Added $INSTALL_DIR to \$GITHUB_PATH"
-    fi
+    echo ""
+    echo -e "${CYAN}Sagaward is installed from source.${NC}"
+    echo -e "${MUTED}Run it with:${NC} uv run --project \"$PROJECT_ROOT\" sagaward --help"
+    echo -e "${MUTED}Set SAGAWARD_LLM and LLM_API_KEY before a scan.${NC}"
+    echo ""
 }
 
-verify_installation() {
-    export PATH="$INSTALL_DIR:$PATH"
-
-    local which_sagaward=$(which sagaward 2>/dev/null || echo "")
-
-    if [[ "$which_sagaward" != "$INSTALL_DIR/sagaward" && "$which_sagaward" != "$INSTALL_DIR/sagaward.exe" ]]; then
-        if [[ -n "$which_sagaward" ]]; then
-            echo -e "${YELLOW}⚠ Found conflicting sagaward at: ${NC}$which_sagaward"
-            echo -e "${MUTED}Attempting to remove...${NC}"
-
-            if rm -f "$which_sagaward" 2>/dev/null; then
-                echo -e "${GREEN}✓ Removed conflicting installation${NC}"
-            else
-                echo -e "${YELLOW}Could not remove automatically.${NC}"
-                echo -e "${MUTED}Please remove manually: ${NC}rm $which_sagaward"
-            fi
-        fi
-    fi
-
-    if [[ -x "$INSTALL_DIR/sagaward" ]]; then
-        local version=$("$INSTALL_DIR/sagaward" --version 2>/dev/null | awk '{print $2}' || echo "unknown")
-        echo -e "${GREEN}✓ Sagaward ${NC}$version${GREEN} ready${NC}"
-    fi
-}
-
-check_version
-if [ "$SKIP_DOWNLOAD" = false ]; then
-    download_and_install
-fi
-setup_path
-verify_installation
-check_docker
-
-echo ""
-echo -e "${CYAN}"
-echo "   ███████╗████████╗██████╗ ██╗██╗  ██╗"
-echo "   ██╔════╝╚══██╔══╝██╔══██╗██║╚██╗██╔╝"
-echo "   ███████╗   ██║   ██████╔╝██║ ╚███╔╝ "
-echo "   ╚════██║   ██║   ██╔══██╗██║ ██╔██╗ "
-echo "   ███████║   ██║   ██║  ██║██║██╔╝ ██╗"
-echo "   ╚══════╝   ╚═╝   ╚═╝  ╚═╝╚═╝╚═╝  ╚═╝"
-echo -e "${NC}"
-echo -e "${MUTED}  AI Penetration Testing Agent${NC}"
-echo ""
-echo -e "${MUTED}To get started:${NC}"
-echo ""
-echo -e "  ${CYAN}1.${NC} Set your environment:"
-echo -e "     ${MUTED}export LLM_API_KEY='your-api-key'${NC}"
-echo -e "     ${MUTED}export SAGAWARD_LLM='openai/gpt-5.4'${NC}"
-echo ""
-echo -e "  ${CYAN}2.${NC} Run a penetration test:"
-echo -e "     ${MUTED}sagaward --target https://example.com${NC}"
-echo ""
-echo -e "${MUTED}For more information visit ${NC}https://github.com/pt-act/sagaward"
-echo -e "${MUTED}Supported models ${NC}https://github.com/pt-act/sagaward#readme"
-echo ""
-
-echo -e "${YELLOW}→${NC} Run ${MUTED}source ~/.$(basename $SHELL)rc${NC} or open a new terminal"
-echo ""
+main "$@"

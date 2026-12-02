@@ -41,9 +41,8 @@ Configure Sagaward using environment variables or a config file.
   API key for Perplexity AI. Enables real-time web search during scans for OSINT and vulnerability research.
 </ParamField>
 
-<ParamField path="SAGAWARD_TELEMETRY" default="1" type="string">
-  Telemetry toggle. Set to `0`, `false`, `no`, or `off` to disable telemetry (PostHog, Scarf, OTEL).
-</ParamField>
+Sagaward is local-only: it sends no telemetry. Run telemetry is always written
+locally, and remote export is opt-in through the `TRACELOOP_*` variables below.
 
 <ParamField path="TRACELOOP_BASE_URL" type="string">
   OTLP/Traceloop base URL for remote OpenTelemetry export. If unset, Sagaward keeps traces local only.
@@ -67,8 +66,14 @@ When remote vars are set, Sagaward dual-writes telemetry to both local JSONL and
 
 ## Docker Configuration
 
-<ParamField path="SAGAWARD_IMAGE" default="ghcr.io/pt-act/sagaward-sandbox:1.4.0" type="string">
-  Docker image to use for the sandbox container.
+<ParamField path="SAGAWARD_IMAGE" default="sagaward-sandbox:latest" type="string">
+  Docker image to use for the sandbox container. The default is the locally built
+  image; build it with `./scripts/docker.sh dev`. The same digest-pin rule applies
+  at runtime, not only in the installer: a missing local image is never pulled by
+  tag. A missing image is pulled only when its reference carries a valid
+  `@sha256:` digest. Slash-less references such as `sagaward-sandbox:latest` or
+  `ubuntu:latest` are local-only when absent — build them locally or supply a
+  digest-pinned remote reference.
 </ParamField>
 
 <ParamField path="DOCKER_HOST" type="string">

@@ -129,11 +129,21 @@ class _Ctx:
 
 
 class _FakeFunctionTool:
-    """Minimal stand-in for an agents SDK FunctionTool (``name`` + ``on_invoke_tool``)."""
+    """Minimal stand-in for an agents SDK FunctionTool (``name`` + ``on_invoke_tool``).
 
-    def __init__(self, name: str, returns: Any) -> None:
+    A production ``@function_tool`` always carries a ``params_json_schema``; the
+    wrapper's S-1 binding reads it, so the double declares the arguments it accepts.
+    """
+
+    def __init__(
+        self, name: str, returns: Any, properties: tuple[str, ...] = ("endpoint",)
+    ) -> None:
         self.name = name
         self._returns = returns
+        self.params_json_schema = {
+            "type": "object",
+            "properties": {prop: {"type": "string"} for prop in properties},
+        }
 
     async def on_invoke_tool(self, _ctx: Any, _args_json: str) -> Any:
         return self._returns
@@ -360,6 +370,7 @@ class TestThePredicatesArePure:
             c.model_dump() for c in second.candidates
         ]
         assert [c.evidence_class for c in first.candidates] == ["diff"]
+
 
 # ---------------------------------------------------------------------------
 # Teardown (import-time stub hygiene): the stubs above replace real packages

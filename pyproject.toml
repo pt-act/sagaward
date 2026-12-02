@@ -1,7 +1,7 @@
 [project]
 name = "sagaward"
-version = "1.0.4"
-description = "Open-source AI Hackers for your apps"
+version = "0.1.0"
+description = "Local-only, evidence-gated security research platform where agents propose and the harness disposes."
 readme = "README.md"
 license = "Apache-2.0"
 requires-python = ">=3.12"
@@ -273,6 +273,9 @@ ignore = [
 "tests/test_identity_tools.py" = ["PLC0415"]
 "tests/test_diff_engine.py" = ["PLC0415"]
 "tests/integration/test_business_logic_fixture.py" = ["S603", "S607", "TRY300", "INP001", "I001", "F401"]
+"tests/integration/test_sagaward_rereview_s1.py" = ["S603", "S607", "TRY300"]
+"tests/integration/sagaward_rereview_s1_helper.py" = ["S603", "S607", "TRY300", "PLC0415"]
+"tests/integration/test_sagaward_rereview_s5.py" = ["S603", "S607", "TRY300"]
 "benchmarks/business_logic_fixture/app.py" = ["PLW0603"]
 "benchmarks/business_logic_fixture/__init__.py" = ["D104"]
 "tests/integration/__init__.py" = ["D104"]

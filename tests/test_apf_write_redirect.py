@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 
 from sagaward.core.provenance import LedgerMiss, ProvenanceEnvelope, ProvenanceLedger
 from sagaward.core.provenance.content import ABSENT, digest
+from sagaward.core.provenance.paths import resolve_or_none
 from sagaward.core.provenance.write_hook import record_observed_writes, wrap_apply_patch_tool
 from sagaward.runtime.provenance_reconcile import (
     PROBE_SCRIPT,
@@ -317,6 +318,23 @@ class TestStoreBinding:
 
         assert recorded == 0
         assert len(ledger) == 0, "nothing may be stored for an unresolvable path"
+
+    def test_a_symlink_loop_is_unresolvable(self, tmp_path: Path) -> None:
+        """Python 3.13/macOS needs a direct resolver assertion for symlink loops."""
+        loop_a = tmp_path / "a"
+        loop_b = tmp_path / "b"
+        loop_a.symlink_to(loop_b)
+        loop_b.symlink_to(loop_a)
+
+        assert resolve_or_none(loop_a) is None
+        assert resolve_or_none(loop_b) is None
+
+    def test_an_ordinary_missing_path_still_resolves(self, tmp_path: Path) -> None:
+        """Ordinary absent paths must still resolve for first writes."""
+        missing = tmp_path / "not-yet-written" / "artifact.sh"
+
+        assert resolve_or_none(missing) == missing
+        assert resolve_or_none(missing) is not None
 
 
 class TestQuarantineAlias:

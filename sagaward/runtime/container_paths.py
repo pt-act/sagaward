@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from sagaward.core.provenance.artifact import ArtifactRef
 from sagaward.core.provenance.classify import (
+    SUBJECT_PATH,
     PathProbe,
     PathRequest,
     ResolvedPathResolver,
@@ -50,16 +51,22 @@ RESOLVE_TIMEOUT_SECONDS = 30.0
 # One line of JSON per request, in request order. ``realpath`` is the container's
 # canonical spelling; ``stat`` is the container's inode. A path that does not
 # resolve is ``unresolved``; one that resolves but is absent carries no inode.
+#
+# ``sys.argv[1]`` is the subject's effective PATH, passed as data (S-5). The
+# observer's own environment stays sanitized (``PATH=/usr/bin:/bin``); the
+# subject's PATH is only the search list ``which`` uses, never the interpreter
+# that launches this probe.
 CONTAINER_PROBE_SCRIPT = r"""
 import json, os, shutil, stat, sys
 
-requests = json.loads(sys.argv[1])
+subject_path = sys.argv[1]
+requests = json.loads(sys.argv[2])
 out = []
 for index, request in enumerate(requests):
     kind = request.get("kind", "path")
     raw = request.get("raw", "")
     if kind == "which":
-        found = shutil.which(raw)
+        found = shutil.which(raw, path=subject_path)
         if not found:
             out.append({"index": index, "kind": kind, "raw": raw, "found": False})
             continue
@@ -138,12 +145,19 @@ async def resolve_paths_in_container(
     requests: Sequence[PathRequest],
     *,
     timeout: float | None = RESOLVE_TIMEOUT_SECONDS,
+    subject_path: str = SUBJECT_PATH,
 ) -> dict[tuple[str, str | None, str], PathProbe] | None:
     """Resolve every request inside the container; ``None`` when unobservable.
 
     One observation per pass. An empty request set is a valid empty answer (the
     classifier asked about no paths); a failed or unparseable probe is ``None``,
     which the caller turns into the refusing resolver.
+
+    ``subject_path`` is the subject's effective PATH (the image's ``ENV PATH``
+    plus the login-shell re-add). It is passed to the probe as an argv datum so
+    a bare command word resolves the way the subject's shell would resolve it
+    (S-5). The observer's own environment stays sanitized: the PATH is a search
+    list for ``which``, never the interpreter that launches the probe.
     """
     if not requests:
         return {}
@@ -152,7 +166,7 @@ async def resolve_paths_in_container(
     )
     observation = await observation_exec(
         session,
-        (*OBSERVATION_ENV, PYTHON_BINARY, "-c", CONTAINER_PROBE_SCRIPT, payload),
+        (*OBSERVATION_ENV, PYTHON_BINARY, "-c", CONTAINER_PROBE_SCRIPT, subject_path, payload),
         timeout=timeout,
     )
     if observation is None or not observation.ok:

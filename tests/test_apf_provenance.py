@@ -28,6 +28,7 @@ from sagaward.core.provenance import (
     default_image_roots,
     seed_image_inventory,
 )
+from sagaward.core.provenance.seed import AGENT_WRITABLE_ROOTS
 
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "sagaward" / "core" / "provenance"
@@ -55,6 +56,7 @@ ALLOWED_IMPORT_ROOTS = frozenset(
         "dataclasses",
         "datetime",
         "enum",
+        "errno",
         "functools",
         "hashlib",
         "contextlib",
@@ -563,7 +565,14 @@ class TestAgentWritableExclusion:
     unpatched.
     """
 
-    def test_agent_writable_roots_are_never_seeded(self, tmp_path: Path) -> None:
+    def test_agent_writable_roots_are_never_seeded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Inject pytest's temp root so the writable-prefix invariant is portable."""
+        monkeypatch.setattr(
+            "sagaward.core.provenance.seed.AGENT_WRITABLE_ROOTS",
+            (*AGENT_WRITABLE_ROOTS, str(tmp_path)),
+        )
         bin_dir = tmp_path / "usr" / "bin"
         bin_dir.mkdir(parents=True)
         (bin_dir / "nmap").write_text("#!/bin/sh\n", encoding="utf-8")

@@ -400,7 +400,25 @@ class ReportState:
             )
             record: ProposalRecord | None = None
             if proposal_id is not None:
-                record = self.funnel_log.get(proposal_id)
+                cited = self.funnel_log.get(proposal_id)
+                if (
+                    cited is not None
+                    and endpoint is not None
+                    and cited.endpoint_key.strip() != endpoint.strip()
+                ):
+                    # S-1: an explicit proposal id is not sufficient without
+                    # endpoint agreement. A run that names one finding's proposal
+                    # while testing another endpoint must not attach a verdict to
+                    # the cited proposal.
+                    logger.warning(
+                        "funnel emit-hook refused a mismatched binding: proposal %s is for "
+                        "endpoint %r, not %r",
+                        proposal_id,
+                        cited.endpoint_key,
+                        endpoint,
+                    )
+                    return None
+                record = cited
             if record is None:
                 record = self._match_recordable_proposal(endpoint)
             if record is None:

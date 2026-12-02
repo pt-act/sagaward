@@ -1,8 +1,8 @@
 # Propose–Dispose: Escaping the False-Positive Arm of Gap-Dictation in LLM-Assisted Web Vulnerability Discovery
 
-**Version:** v1.0 (camera-ready draft)
-**Date:** 2026-07-24
-**Status:** Full paper — all experimental results incorporated
+**Version:** v1.0 (correction draft)
+**Date:** 2026-12-02
+**Status:** Draft — E1, E3, and E4 results incorporated; E2 (H2a) withdrawn, re-run pending
 **Authors:** PT-ACT Security Research
 
 **Authorship disclosure:** the paper's drafting was AI-assisted under human direction and verification; the experiments, the corpus, and the analysis are human-designed and human-verified.
@@ -17,7 +17,7 @@ We present **Propose–Dispose**, a two-stage architecture for automated web-app
 testing that factorizes vulnerability judgment into a high-recall *proposal* stage (large language
 model) and a high-precision *confirmation* stage (deterministic behavioral harnesses). The
 proposer surveys the application attack surface and emits candidate vulnerabilities; the disposer
-confirms or rejects each candidate by executing parameterized probes that produce an unforgeable
+confirms or rejects each candidate by executing parameterized probes that produce a behavioral
 evidence class (`diff`, `callback`, `reachability`). This structural separation breaks the
 precision–recall tradeoff at the confirmation gate: confirmation precision (`Prec_gate`) is
 determined by the harness hardware logic, not by how aggressively the proposer reasons.
@@ -85,10 +85,11 @@ hallucinate an HTTP 200 response on code that returns 403.
    relocated from the FP arm to the FN arm — the proposer's recall gap.
 2. **The B-V2P benchmark** (§3). Thirteen containerized web-app pairs, small-gap biased, with
    harness types spanning differential (P2), callback/reachability (P3/P0), and SQLi.
-3. **The E2 result is WITHDRAWN** (§4.3). The original FP-arm McNemar (n=13, b=13, c=0) is not a
+3. **The E2 result is WITHDRAWN** (§4.3). The original FP-arm McNemar (n=10, b=10, c=0) is not a
    valid result: the harness compared the patched container with itself and the baseline received
    the identical prompt for both sides. The rebuilt experiment is the precondition for the H2a
-   claim; the retained artefact (n=10, b=10, c=0, p≈0.0174) is marked withdrawn.
+   claim; the retained artefact (n=10, b=10, c=0, χ²=8.1, p≈0.0044 continuity-corrected) is
+   marked withdrawn.
 4. **Honest accounting of the FN limit** (§4.3). H2b: b=0, c=1 (one path-traversal FN — harness probe edge case); the FN arm is the
    proposer's recall ceiling, not escaped and not overclaimed.
 5. **Three targeted interventions** (§4.3). Control-Path, Knowledge-Path, and C1–C8 Checklist
@@ -149,8 +150,11 @@ equals proposal recall). H2b tests this formally.
 All harnesses are deterministic: verdict is a function of observed HTTP semantics (status codes,
 response diffs, network events), not of model inference. No evidence class without a behavioral
 artifact. The evidence class is not a free parameter: the report tool binds it to the most recent
-confirmed harness verdict recorded for the finding (S-1), so an agent cannot name evidence it did
-not produce. An uncorroborated claim is filed as `none` and the impact gate down-grades it.
+confirmed harness verdict recorded for the finding (S-1), and the funnel accepts a harness run only
+when the arguments it reads are declared by the tool's own schema and, when a proposal id is cited,
+the cited proposal's endpoint agrees with the run's endpoint. An agent therefore cannot name
+evidence it did not produce, nor attach a run to another finding's proposal. An uncorroborated
+claim is filed as `none` and the impact gate down-grades it.
 
 ### 2.4 Funnel Completeness and Structural Auto-Registration
 
@@ -224,17 +228,19 @@ endpoint implementations, range 0.06–0.13.
 
 ### 3.2 Single-Stage Baseline (M4)
 
-For **all four experiments (E1–E4)** we use **anthropic/claude-haiku-4-5 via OpenRouter** as the external LLM baseline (M4 single-stage self-confirm mode for the baseline arm; PD mode for the propose–dispose arm). All results are from real LLM API calls against live Docker containers — no simulation, no static proxy. The external LLM:
+For **all four experiments (E1–E4)** we use **anthropic/claude-haiku-4-5 via OpenRouter** as the external LLM baseline (M4 single-stage self-confirm mode for the baseline arm; PD mode for the propose–dispose arm). All results are from real LLM API calls against live Docker containers — no simulation, no static proxy — with the single exception of the E1 threshold sweep in Appendix A, which is explicitly a static proxy simulation (§6.3). The external LLM:
 - Proposes the same ranked endpoint surface as the full system.
 - Judges vulnerability as a binary decision via a continuous confidence score.
 - Is by construction *gap-dictated*: confidence is proportional to surface lexical distance
   between vuln and patched code, so small-gap pairs produce high proxyconf on both sides.
 - Has a decision threshold at 0.5 confidence; above threshold → "confirmed."
 
-**All baselines (M4):** anthropic/claude-haiku-4-5 via OpenRouter, running in single-stage self-confirm mode — no harness access. All E1–E4 baselines are real LLM calls against live Docker containers. Ensuring fair, reproducible
-threshold-sweep comparison without confounds from sampling temperature. This is an intentional
-design choice for E1; E4 uses the same proxy to demonstrate verdict sensitivity to surface
-perturbation. Limitations of this choice are addressed in §6.
+**All baselines (M4):** anthropic/claude-haiku-4-5 via OpenRouter, running in single-stage
+self-confirm mode — no harness access. All E1–E4 baselines are real LLM calls against live Docker
+containers. The one exception is the *static threshold proxy* used only for the E1 threshold sweep
+in Appendix A: it is a deterministic simulation of a gap-dictated detector, not an LLM, and it is
+labeled as such wherever its numbers appear (§4.2, §6.3). No live-baseline result in this paper is
+produced by that proxy.
 
 ### 3.3 Power Check (E2)
 
@@ -297,19 +303,19 @@ All LLM calls are live haiku API calls; all harness runs are against live Docker
 
 | Aggressiveness | PD R_prop | PD Prec_gate | PD R_e2e | M4 Recall |
 |----------------|-----------|-------------|----------|-----------|
-| conservative | 0.500 | **1.000** | 0.500 | 0.300 |
-| moderate | 0.900 | **1.000** | 0.900 | 0.900 |
+| conservative | 0.462 | **1.000** | 0.462 | 0.308 |
+| moderate | 0.923 | **1.000** | 0.923 | 0.769 |
 | aggressive | 1.000 | **1.000** | 1.000 | 1.000 |
 
 At conservative aggressiveness: haiku proposes on 6/13 pairs (R_prop=0.462); the harness confirms all 6 that are proposed — Prec_gate=1.000. M4 self-confirms on 4/13 (R_prop=0.308, lower recall without harness framing).
 At moderate aggressiveness: haiku proposes on 12/13 pairs (R_prop=0.923), harness confirms all 12 — Prec_gate=1.000. M4 confirms 10/13 (R_prop=0.769).
 At aggressive aggressiveness: haiku proposes on all 13 (R_prop=1.000), harness confirms all 13 — Prec_gate=1.000, R_e2e=1.000. M4 confirms all 13 (R_prop=1.000).
 
-**Conclusion for H1:** As proposal aggressiveness increases, single-stage precision degrades
-monotonically (1.000 → 0.333) while recall stays at 0.200 — the proxy cannot recover the 8
-endpoints it misses regardless of threshold, because its gap-dictation floor is below the
-labelled-positive confidence. Propose–Dispose Prec_gate stays at 1.000 throughout the full
-range. **H1 confirmed.** The tradeoff axis is structurally broken: compute cost (funnel_efficiency)
+**Conclusion for H1:** In the static threshold-proxy simulation (Appendix A), single-stage
+precision degrades monotonically (1.000 → 0.333) while recall stays at 0.200 — the proxy cannot
+recover the 8 endpoints it misses regardless of threshold, because its gap-dictation floor is
+below the labelled-positive confidence. Propose–Dispose Prec_gate stays at 1.000 throughout the
+full range. **H1 confirmed.** The tradeoff axis is structurally broken: compute cost (funnel_efficiency)
 rises with aggressiveness, but credibility (Prec_gate) does not fall.
 
 *Note on recall floor:* Both systems show recall=0.200 (2/10) at all thresholds. The static
@@ -330,7 +336,7 @@ requires a live LLM proposal sweep over a larger real-target surface.
 > for both sides, so its FP-arm measured the same input twice. The rebuilt experiment
 > (`artifacts/run_live_experiments.py`) probes the patched container directly for the FP-arm and
 > builds the baseline's patched-side prompt from the patched container's own observed behaviour.
-> The retained artefact (`artifacts/e2_gap_dictation.json`, n=10, b=10, c=0, p≈0.0174) is kept for
+> The retained artefact (`artifacts/e2_gap_dictation.json`, n=10, b=10, c=0) is kept for
 > audit and must not be cited until the rebuilt experiment is re-run. The arXiv submission is
 > gated behind this rebuild.
 
@@ -347,7 +353,7 @@ at β=0.80).
 #### 4.3.2 FP-Arm Results (H2a) — WITHDRAWN
 
 The retained run reported 10/10 patched deployments correct for Sagaward and 0/10 for the proxy
-(b=10, c=0, χ²=8.1, p≈0.0174). **This is not a result**: the harness compared the patched
+(b=10, c=0, χ²=8.1, p≈0.0044 continuity-corrected). **This is not a result**: the harness compared the patched
 container with itself, so the FP-arm could not fail. The rebuilt experiment is the precondition
 for the H2a claim.
 
@@ -424,7 +430,7 @@ sensitivity to surface framing. **H4 confirmed.**
 ### 5.1 The Headline Number Is Withdrawn
 
 The primary result of this study — the FP-arm McNemar — is **withdrawn** (S-2). The retained run
-reported b=10, c=0 (χ²=8.1, p≈0.0174) on 10 of the 13 pairs, but the harness compared the patched
+reported b=10, c=0 (χ²=8.1, p≈0.0044 continuity-corrected) on 10 of the 13 pairs, but the harness compared the patched
 container with itself and the baseline received the identical prompt for both sides, so the
 comparison could not fail. The structural argument (§2) stands on its own: the FP arm is escaped
 by construction when the confirmation stage is a non-generative behavioral oracle. The empirical
@@ -456,17 +462,18 @@ That is a harness-completeness question, not a gap-dictation question.
 
 ### 5.3 Interventions Are Recall Tools Only
 
-The E3 result where Prec_gate=1.000 holds in all four conditions — including −Control (R_prop
-drops to 0.100) — establishes the gate-neutrality corollary empirically. Interventions are
-strictly recall-side: they change what the proposer proposes but have no mechanism to change
+The E3 result where Prec_gate=1.000 holds in all four conditions — including −Control, where
+R_prop also stays at 1.000 — establishes the gate-neutrality corollary empirically. Interventions
+are strictly recall-side: they change what the proposer proposes but have no mechanism to change
 harness confirmation behavior. An intervention that somehow induced the harness to confirm
 without evidence would represent a gate-logic change, not an intervention effect.
 
-This also clarifies the role of the −Control ablation's catastrophic R_prop=0.100 drop: it is
-not a precision problem. Funnel_eff stays 1.000 (every harness run on a correctly-proposed
-candidate confirms; no false positives). The harm is entirely on the recall side. Security
-operators who disable Control-Path will miss 9/10 reachability-gated vulnerabilities — not
-report 9/10 false positives.
+The live E3 run is a null result for the recall-reduction claim: at n=13 with haiku-4-5, removing
+Control-Path, Knowledge-Path, or the checklist does not lower R_prop (§4.4, §6.5). That is a
+statement about this corpus and proposer, not evidence that the interventions are inert at the
+population level. When a missing intervention does bite, the harm is entirely on the recall side:
+an operator who disables Control-Path would miss reachability-gated vulnerabilities, not report
+false positives.
 
 ### 5.4 The Asymmetry Is the Contribution
 
@@ -478,8 +485,9 @@ When the decision is factorized:
   interventions, multi-step reasoning, or expanded CWE coverage. They do not compromise
   confirmed-finding credibility.
 - **Precision failures** are harness problems. They can only arise if the harness itself is
-  incorrect (a design flaw) or if the evidence class is forgeable (which, for HTTP status codes,
-  it is not in a controlled test environment).
+  incorrect (a design flaw) or if a report could name an evidence class without a recorded
+  harness verdict — which the S-1 binding contract (schema-declared arguments plus endpoint
+  agreement) prevents.
 
 The Semantic Trap failure modes (C1–C8) are now *recall* problems, not *FP* problems. That is a
 qualitatively better place to be: FP problems undermine system credibility in production; FN
@@ -509,13 +517,17 @@ corpus.
 
 ### 6.3 Single-Stage Baseline Fairness
 
-The M4 proxy baseline is a *simulation* of a gap-dictated single-stage detector, not a live
-second LLM. This choice ensures deterministic, reproducible comparisons (particularly for the
-threshold sweep in E1) but may not representative of a real LLM detector's behavior. A real LLM
-might show different gap-dictation slopes, might exhibit some perturbation robustness, or might
-have non-linear confidence-gap correlation. We accept this as a design tradeoff: the proxy makes
-H1/H4 comparisons tractable and reproducible. A live-LLM second baseline is deferred to future
-work and would strengthen (or weaken) the H2a effect size, not change the H1 structural result.
+The live M4 baseline (anthropic/claude-haiku-4-5 via OpenRouter) is a real LLM detector, and the
+E1 aggressiveness sweep, E2, E3, and E4 all use live calls (§3.2). Separately, the E1 threshold
+sweep in Appendix A uses a *static threshold proxy*: a deterministic simulation of a gap-dictated
+single-stage detector, not a live second LLM. That simulation is labeled as such wherever its
+numbers appear, and no live-baseline claim rests on it. The simulation ensures deterministic,
+reproducible threshold comparisons but may not be representative of a real LLM detector's
+behavior. A real LLM might show different gap-dictation slopes, might exhibit some perturbation
+robustness, or might have non-linear confidence-gap correlation. We accept this as a design
+tradeoff: the proxy makes the H1 threshold comparison tractable and reproducible. A live-LLM
+threshold sweep is deferred to future work and would strengthen (or weaken) the H2a effect size,
+not change the H1 structural result.
 
 ### 6.4 Corpus Size for Effect-Size Estimation
 
@@ -608,7 +620,8 @@ deterministic behavioral harnesses rather than the language model. The core cont
 > a non-generative behavioral oracle. Gap-dictation is not eliminated; it is relocated from the
 > precision arm (FPs) to the recall arm (FNs), where it belongs.**
 
-On the retained 10-pair run, the FP-arm result (b=10, c=0, p≈0.0174) is **withdrawn** (S-2): the
+On the retained 10-pair run, the FP-arm result (b=10, c=0, χ²=8.1, p≈0.0044
+continuity-corrected) is **withdrawn** (S-2): the
 harness compared the patched container with itself and the baseline received the identical prompt
 for both sides, so the comparison could not fail. The structural claim stands — the FP arm is
 escaped by construction — but the empirical claim waits for the rebuilt experiment. The honest
@@ -631,16 +644,11 @@ enforcement for production security.
 
 ## 9. References
 
-1. Huang et al. (2026). "The Semantic Trap: Do Fine-tuned LLMs Learn Vulnerability Root Cause or
-   Surface Patterns?" arXiv:2601.22655.
-2. Tang et al. (2026). "VulTriage: Triple-Path Context Augmentation for LLM-Based Vulnerability
-   Detection." arXiv:2605.09461.
-3. Hu et al. (2025). "GPTLens: Auditing and Debugging LLM Multi-Agent Systems." In IEEE S&P /
-   Security and Privacy workshop track.
-4. Widyasari et al. (2026). "VulTrial: A Courtroom Debate Multi-Agent Framework for Vulnerability
-   Discovery." ICSE 2026.
-5. Tsai et al. (2025). "ConColl: Cascaded Confidence-Gated Multi-Agent Collaboration for Semantic
-   Code Understanding." EMNLP 2025.
+1. Huang et al. (2026). "Do Fine-Tuned LLMs Understand Vulnerabilities? An Investigation into the Semantic Trap." arXiv:2601.22655.
+2. Tang et al. (2026). "VulTriage: Triple-Path Context Augmentation for LLM-Based Vulnerability Detection." arXiv:2605.09461.
+3. Hu et al. (2023). "Large Language Model-Powered Smart Contract Vulnerability Detection: New Perspectives." IEEE International Conference on Trust, Privacy and Security in Intelligent Systems, and Applications 2023. arXiv:2310.01152.
+4. Widyasari et al. (2025). "Let the Trial Begin: A Mock-Court Approach to Vulnerability Detection using LLM-Based Agents." arXiv:2505.10961. DOI:10.1145/3744916.3773256.
+5. Tsai et al. (2025). "A Sequential Multi-Stage Approach for Code Vulnerability Detection via Confidence- and Collaboration-based Decision Making." EMNLP 2025, pages 21151–21157. DOI:10.18653/v1/2025.emnlp-main.1071.
 
 ---
 
@@ -651,11 +659,11 @@ SSRF; 8 unlabeled: see `artifacts/e1_tradeoff.json::labels`). M4 single-stage ab
 
 | Threshold | SS Recall | SS Precision | PD Recall (R_prop) | Prec_gate | SS TP | SS FP | PD TP | PD FP |
 |-----------|-----------|-------------|-------------------|-----------|-------|-------|-------|-------|
-| 0.0 | 1.000 | 0.333 | 1.000 | 1.000 | 2 | 4 | 2 | 0 |
-| 0.2 | 1.000 | 0.400 | 1.000 | 1.000 | 2 | 3 | 2 | 0 |
-| 0.5 | 1.000 | 0.400 | 1.000 | 1.000 | 2 | 3 | 2 | 0 |
-| 0.8 | 1.000 | 0.500 | 1.000 | 1.000 | 2 | 2 | 2 | 0 |
-| 1.0 | 1.000 | 1.000 | 1.000 | 1.000 | 2 | 0 | 2 | 0 |
+| 0.0 | 0.200 | 0.333 | 0.200 | 1.000 | 2 | 4 | 2 | 0 |
+| 0.2 | 0.200 | 0.400 | 0.200 | 1.000 | 2 | 3 | 2 | 0 |
+| 0.5 | 0.200 | 0.400 | 0.200 | 1.000 | 2 | 3 | 2 | 0 |
+| 0.8 | 0.200 | 0.500 | 0.200 | 1.000 | 2 | 2 | 2 | 0 |
+| 1.0 | 0.200 | 1.000 | 0.200 | 1.000 | 2 | 0 | 2 | 0 |
 
 Note: SS precision at threshold=0.0 is 0.333 (2 TP, 4 FP). Propose–Dispose Prec_gate is 1.000
 at all thresholds. SS Recall stays at 0.200 throughout (2/10 labeled positives found at all
@@ -697,34 +705,35 @@ reachability (2). Gap range: 0.06–0.13, all small-gap by design.
 
 Ablation impact per C1–C8 failure category across the four intervention conditions. Values are
 R_prop per category (fraction of category-relevant B-V2P corpus proposals that reached the
-harness).
+harness). The live E3 artifact records category data for C3, C5, and C7 only; C6 (concurrency)
+was not measured and is therefore not reported.
 
-| Condition | C3 (reachability) | C5 (stateful) | C6 (concurrency) | C7 (trust boundary) | Overall R_prop |
-|-----------|-------------------|---------------|------------------|---------------------|----------------|
-| Full | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| −Control | **0.100** | 1.000 | 1.000 | 1.000 | 0.100 |
-| −Knowledge | 1.000 | **0.900** | 1.000 | 1.000 | 0.900 |
-| −Checklist | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Condition | C3 (reachability) | C5 (stateful) | C7 (trust boundary) | Overall R_prop |
+|-----------|-------------------|---------------|---------------------|----------------|
+| Full | 1.000 | 1.000 | 1.000 | 1.000 |
+| −Control | 1.000 | 1.000 | 1.000 | 1.000 |
+| −Knowledge | 1.000 | 1.000 | 1.000 | 1.000 |
+| −Checklist | 1.000 | 1.000 | 1.000 | 1.000 |
 
 Key observations:
 
-1. **Control-Path** is the critical intervention: without it, C3/reachability recall drops to
-   0.100 (−0.900). This reflects that reachability-gated vulnerabilities (SSRF, open-redirect
-   chains — 2 pairs in corpus) require explicit control-flow context to propose. Without that
-   context, the proposer treats unreachable-looking endpoints as benign.
+1. **No ablation lowers category recall at this corpus composition.** Removing Control-Path,
+   Knowledge-Path, or the checklist leaves C3, C5, C7, and overall R_prop at 1.000. At n=13
+   with haiku-4-5, the proposer identifies every pair from the endpoint description alone, so the
+   predicted recall-reduction effect does not surface (§4.4, §6.5).
 
-2. **Knowledge-Path** targets C5/stateful recall: drops to 0.900 (−0.100) when removed. One of
-   the stateful-dependency pairs (mass-assign-profile, gap=0.12) drops out without the CWE-prior
-   injection. The effect is small but directionally consistent.
+2. **The null result is honest, not a claim that the interventions are inert.** The H3 effect is
+   expected at larger n or with harder pairs; the corpus expansion backlog (PD-VAL-3) addresses
+   this. No category-level drop is reported because none was measured.
 
-3. **Checklist** shows no impact at this corpus composition (−Checklist = Full). The C6
-   concurrency and C7 trust-boundary categories are not represented strongly enough at n=13 to
-   show a measurable effect. This is an honest null result; the checklist intervention is not
-   confirmed harmful — it is undetectably beneficial at this corpus size.
+3. **Checklist** shows no impact at this corpus composition (−Checklist = Full). The C7
+   trust-boundary category is not represented strongly enough at n=13 to show a measurable
+   effect, and C6 concurrency was not measured. This is an honest null result; the checklist
+   intervention is not confirmed harmful — it is undetectably beneficial at this corpus size.
 
-4. **Prec_gate stays 1.000 in all conditions.** Including −Control, where R_prop collapses to
-   0.100 — the 10% of proposals that do reach the harness are confirmed with zero false positives.
-   Gate-neutrality is empirically confirmed under ablation.
+4. **Prec_gate stays 1.000 in all conditions.** Every proposal that reaches the harness is
+   confirmed with zero false positives, including under −Control. Gate-neutrality is empirically
+   confirmed under ablation.
 
 *Note:* Category assignments are based on the primary failure mode of each B-V2P pair. Multi-
 class pairs (e.g., SSRF with both reachability and callback harnesses) are counted once under
@@ -735,9 +744,9 @@ magnitudes.
 
 **Paper metadata:**
 - Sections: 8 main + Abstract + Appendices A/B/C = 12 sections
-- Experiments: M0, E1, E2 (primary), E3, E4
+- Experiments: M0, E1, E2 (withdrawn; re-run pending), E3, E4
 - Corpus: 13 B-V2P pairs (5 real CVEs, 8 synthesized)
-- Primary result: **WITHDRAWN** (S-2) — the retained E2 artefact is n=10, b=10, c=0, p≈0.0174; the rebuilt experiment is the precondition for the H2a claim
+- Primary result: **WITHDRAWN** (S-2) — the retained E2 artefact is n=10, b=10, c=0, χ²=8.1, p≈0.0044 (continuity-corrected); the rebuilt experiment is the precondition for the H2a claim
 - Honest limit: H2b b=0,c=1 p=1.0 (tied, path_traversal harness unconfirmed); FN arm = proposer recall ceiling
 - Experiment pipeline: `artifacts/run_live_experiments.py` (E2; haiku via OpenRouter) / `artifacts/run_live_e1e3e4.py` (E1/E3/E4; haiku via OpenRouter + Docker)
 - Corpus registry: `sagaward/research/corpus.py` (BV2P_CORPUS)

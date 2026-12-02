@@ -6,7 +6,6 @@ SP7: spend ≤ ceiling; exhaustion ⇒ halt; no action left half-executed at
 
 from __future__ import annotations
 
-import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -15,6 +14,7 @@ from sagaward.core.govern.cost_ceiling import (
     CostSignal,
     CostSnapshot,
 )
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TG4 — Focused tests
@@ -125,7 +125,8 @@ class TestCostCeilingReset:
     st.integers(min_value=1, max_value=100_000),
     st.integers(min_value=1, max_value=100_000),
 )
-@settings(max_examples=300)
+# The property is monotonicity, not latency; loop length is data-dependent.
+@settings(max_examples=300, deadline=None)
 def test_sp7_tokens_and_tool_calls_never_exceed_ceiling(
     max_tokens: int, max_tool_calls: int
 ) -> None:
@@ -159,7 +160,8 @@ def test_sp7_tokens_and_tool_calls_never_exceed_ceiling(
     st.integers(min_value=1, max_value=10_000),
     st.integers(min_value=1, max_value=10_000),
 )
-@settings(max_examples=200)
+# Data-dependent loop length makes a wall-clock deadline measure example size.
+@settings(max_examples=200, deadline=None)
 def test_sp7_signal_monotonic(max_tokens: int, max_tool_calls: int) -> None:
     """SP7: cost signal is monotonically non-decreasing."""
     c = CostCeiling(max_tokens=max_tokens, max_tool_calls=max_tool_calls, max_spend_usd=1e9)

@@ -12,6 +12,16 @@ reachability, or race artifact. See the upstream history for changes prior to th
 
 ---
 
+## Sagaward 0.1.0
+
+Local-only, evidence-gated security research platform where agents propose and the harness disposes.
+
+- First Sagaward fork publication version.
+- The installer is source-local and lock-backed: `scripts/install.sh` installs from a
+  checked-out Sagaward tree with `uv sync --locked`, never downloads a release binary,
+  and defaults to the locally built `sagaward-sandbox:latest` image. A remote
+  `SAGAWARD_IMAGE` is accepted only when pinned by an `@sha256:` digest.
+
 ## Bounty-Grade Engine (fork)
 
 Forked from upstream `v1.0.4`. Work landed 2026-06-14 → 2026-06-18. The additions are

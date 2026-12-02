@@ -68,15 +68,46 @@ def _extract_endpoint_key(args: dict[str, Any]) -> str | None:
     return None
 
 
-def emit_harness_run(default_harness: str, result: Any, args_json: str) -> None:
+def declared_arguments(tool: Any) -> frozenset[str] | None:
+    """The argument names the tool's own schema declares (S-1).
+
+    The raw tool-call JSON is model input: an agent can add any key to it. Only
+    the keys the tool's ``params_json_schema`` declares are a trusted channel for
+    the funnel's binding. ``None`` means the tool exposes no schema — a test
+    double, never a production ``@function_tool`` — and the caller keeps the
+    legacy trust-all behaviour.
+    """
+    schema = getattr(tool, "params_json_schema", None)
+    if not isinstance(schema, dict):
+        return None
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return None
+    return frozenset(str(name) for name in properties)
+
+
+def emit_harness_run(
+    default_harness: str,
+    result: Any,
+    args_json: str,
+    *,
+    declared: frozenset[str] | None = None,
+) -> None:
     """Derive ``(verdict, evidence_class, endpoint)`` from a harness return and emit one run.
 
     Confirmed iff the return embeds a ``report`` carrying a real (non-``none``) evidence class;
     in that case the recorded ``harness_name``/``evidence_class``/``verdict`` reproduce the
     pre-refactor report-path verdict byte-for-byte. Otherwise an ``unconfirmed`` run is emitted.
+
+    ``declared`` is the tool schema's argument set (S-1). When it is supplied, an
+    argument the schema does not declare is dropped before the binding reads it:
+    adding ``proposal_id`` to a call whose tool never declared it cannot attach a
+    verdict to that proposal.
     """
     result_dict = _coerce_dict(result)
     args = _coerce_dict(args_json) or {}
+    if declared is not None:
+        args = {key: value for key, value in args.items() if key in declared}
 
     evidence_class = "none"
     verdict = "unconfirmed"
@@ -108,7 +139,14 @@ def emit_harness_run(default_harness: str, result: Any, args_json: str) -> None:
     harness_name = (
         _EVIDENCE_TO_HARNESS[evidence_class] if evidence_class != "none" else default_harness
     )
+    endpoint = _extract_endpoint_key(args)
     proposal_id = args.get("proposal_id")
+    if isinstance(proposal_id, str) and endpoint is None:
+        # S-1 fail-closed: a cited proposal id with no endpoint cannot be checked
+        # for agreement, so it must not corroborate the cited proposal. The run is
+        # still recorded (a confirmed run auto-registers as observability-only),
+        # but it is not attached to the proposal the model named.
+        proposal_id = None
 
     state = get_global_report_state()
     if state is None:
@@ -118,7 +156,7 @@ def emit_harness_run(default_harness: str, result: Any, args_json: str) -> None:
         harness_name=harness_name,
         verdict=verdict,
         evidence_class=evidence_class,  # type: ignore[arg-type]
-        endpoint=_extract_endpoint_key(args),
+        endpoint=endpoint,
         proposal_id=proposal_id if isinstance(proposal_id, str) else None,
     )
 
@@ -138,11 +176,19 @@ def wrap_harness_tool(tool: FunctionTool, *, default_harness: str) -> FunctionTo
     if not callable(original):
         return tool
     invoke = cast("Callable[[Any, str], Awaitable[Any]]", original)
+    # S-1: the schema is read once, at wrap time, from the tool the factory
+    # registered. The raw call JSON is model input; only declared keys bind.
+    declared = declared_arguments(tool)
+    if declared is None:
+        # S-1 fail-closed: a tool with an invoke seam but no declared-properties
+        # schema has no trusted argument channel. Bind nothing rather than
+        # trusting every raw key the model supplied.
+        declared = frozenset()
 
     async def _on_invoke(ctx: Any, args_json: str) -> Any:
         result = await invoke(ctx, args_json)
         try:
-            emit_harness_run(default_harness, result, args_json)
+            emit_harness_run(default_harness, result, args_json, declared=declared)
         except Exception:
             logger.exception("funnel emit-wrapper failed (non-fatal; observability only)")
         return result

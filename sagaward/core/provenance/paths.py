@@ -17,6 +17,7 @@ detected here, and that limit is recorded in the gate's gap ledger.
 
 from __future__ import annotations
 
+import errno
 import os
 from pathlib import Path
 
@@ -31,10 +32,17 @@ QUARANTINE_DIR: Path = Path(
 
 def resolve_or_none(path: str | Path) -> Path | None:
     """``Path.resolve()``, or ``None`` when the filesystem will not answer."""
+    # Python 3.13/macOS may return a loop spelling; stat catches ELOOP.
     try:
-        return Path(path).resolve()
+        resolved = Path(path).resolve()
     except (OSError, RuntimeError):
         return None
+    try:
+        Path(path).stat()
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            return None
+    return resolved
 
 
 def quarantine_roots() -> tuple[Path, ...]:

@@ -130,6 +130,7 @@ INTERPRETER_CLASS: frozenset[str] = frozenset(
         "awk",
         "php",
         "lua",
+        "tclsh",
         "env",
         "timeout",
         "nice",
@@ -145,6 +146,38 @@ INTERPRETER_CLASS: frozenset[str] = frozenset(
     }
 )
 EXEC_BEARING_WRAPPERS: frozenset[str] = frozenset({"find"})
+
+# S-4: wrappers whose operand is the command they run. ``unshare sh < payload``
+# runs ``sh`` with the redirect, so the operand is the effective head and the
+# redirect is that interpreter's input. The set is declared data, not a guess.
+_EXEC_WRAPPER_HEADS: frozenset[str] = frozenset({"unshare"})
+
+# S-4: wrappers that run a command string (``script -qc 'sh payload.sh'``). The
+# body is a shell command, so it descends as a member like ``sh -c``.
+_SHELL_BODY_WRAPPERS: frozenset[str] = frozenset({"script"})
+
+# S-4: GNU sed's ``e`` command executes the rest of the line as a shell command.
+# BSD sed does not, but the gate cannot know which sed the subject runs, so the
+# exec-bearing form is denied (the container transcript proves GNU execution).
+_SED_HEADS: frozenset[str] = frozenset({"sed", "gsed"})
+
+# S-4: implicit build/config readers. A bare ``make`` reads a makefile from the
+# working directory; ``git`` reads ``.git/config``. A tainted one is an
+# unlisted-head named path (R2'), so the deny is the existing rule, not a new one.
+_MAKE_HEADS: frozenset[str] = frozenset({"make", "gmake"})
+_GIT_HEADS: frozenset[str] = frozenset({"git"})
+_MAKEFILE_NAMES: tuple[str, ...] = ("GNUmakefile", "makefile", "Makefile")
+
+# The subject's effective PATH: the image's ENV PATH (containers/Dockerfile:334),
+# re-added for login shells at Dockerfile:382-383. The observer's own PATH stays
+# sanitized (runtime/provenance_exec.SANITIZED_ENV); this value is passed to the
+# in-container probe as data, never used to launch the observer (S-5).
+SUBJECT_PATH: str = (
+    "/home/pentester/go/bin:/home/pentester/.local/bin:"
+    "/home/pentester/.npm-global/bin:/app/.venv/bin:"
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+)
+_ENV_UNRESOLVED = "\0sagaward-unresolved-env"
 
 # 1c-7 — multi-call binaries. ``busybox`` selects an applet positionally, so no
 # ELF/shebang derivation covers it. The table is the shipped set (declared data,
@@ -273,7 +306,7 @@ _PACKAGE_EXEC_HEADS: frozenset[str] = frozenset({"npx"})
 _INSTALL_VERBS: frozenset[str] = frozenset({"install", "wheel", "exec", "add", "ci", "-i", "i"})
 
 # Command-taking flags whose string argument is a command, not a path (C7).
-_COMMAND_FLAGS: frozenset[str] = frozenset({"-c", "-e", "-qec", "-r", "--command", "--eval"})
+_COMMAND_FLAGS: frozenset[str] = frozenset({"-c", "-e", "-qec", "-qc", "-r", "--command", "--eval"})
 
 # Shell-evaluating interpreters: their command-flag body is a shell body that
 # descends into members (1c-1). Others (awk, node, perl) keep a synthetic string
@@ -283,7 +316,9 @@ _SHELL_INTERPRETERS: frozenset[str] = frozenset({"sh", "bash", "dash", "zsh"})
 # Interpreters whose stdin is executed as code: a bare start is a REPL, and the
 # shell toolset ships a stdin feeder (write_stdin). Wrappers (env/timeout/xargs)
 # are excluded: a bare wrapper does not interpret its stdin as commands.
-_CODE_INTERPRETERS: frozenset[str] = frozenset({"awk", "ash", "perl", "ruby", "node", "php", "lua"})
+_CODE_INTERPRETERS: frozenset[str] = frozenset(
+    {"awk", "ash", "perl", "ruby", "node", "php", "lua", "tclsh"}
+)
 
 # Env flags that load code by construction: their operand is a target regardless
 # of mode. Search-path flags add only their executable members as targets.
@@ -532,6 +567,20 @@ class HostPathResolver:
     def on_path(self, name: str) -> PathProbe | None:
         return _host_on_path(name)
 
+    def read_text(self, probe: PathProbe) -> str | None:
+        """Read a probed file's text (G4: a ``.git`` file's ``gitdir:`` pointer).
+
+        Only the host resolver can answer: the container probe verifies a path's
+        spelling and inode, not its bytes. ``None`` means "not readable here".
+        """
+        path = probe.resolved.path
+        if path is None or not probe.is_file:
+            return None
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
 
 class CollectingPathResolver:
     """Pass 1: record every path the classifier asks about; answer nothing.
@@ -624,6 +673,68 @@ def _with_executable(probe: PathProbe) -> PathProbe:
 def _on_path(name: str) -> PathProbe | None:
     """Resolve a bare command word through the active resolver."""
     return _ACTIVE_RESOLVER.get(_DEFAULT_RESOLVER).on_path(name)
+
+
+def _expand_shell_value(value: str, current_env: dict[str, str]) -> tuple[str, bool]:
+    """Expand simple shell variables; return ``(value, unresolved)``.
+
+    ``PATH`` falls back to the declared subject PATH. An unknown variable or a
+    command substitution is not guessed: the unresolved flag makes the member
+    degrade instead of resolving a bare command through a fabricated PATH.
+    """
+    unresolved = False
+
+    def _replace(match: re.Match[str]) -> str:
+        nonlocal unresolved
+        name = match.group(1) or match.group(2)
+        if name in current_env:
+            return current_env[name]
+        if name == "PATH":
+            return current_env.get("PATH", SUBJECT_PATH)
+        unresolved = True
+        return ""
+
+    expanded = re.sub(
+        r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))",
+        _replace,
+        value,
+    )
+    home = current_env.get("HOME")
+    expanded_parts: list[str] = []
+    for part in expanded.split(os.pathsep):
+        if part == "~" or part.startswith("~/"):
+            if home:
+                expanded_parts.append(home + part[1:])
+            else:
+                unresolved = True
+                expanded_parts.append(part)
+        elif part.startswith("~"):
+            unresolved = True
+            expanded_parts.append(part)
+        else:
+            expanded_parts.append(part)
+    expanded = os.pathsep.join(expanded_parts)
+    if "$(" in expanded or "`" in expanded:
+        unresolved = True
+    return expanded, unresolved
+
+
+def _on_path_with(name: str, env: dict[str, str], cwd: Path | None) -> PathProbe | None:
+    """Resolve a bare command word through the command-local PATH when one is set.
+
+    A leading ``PATH=...`` assignment is shell state for this member: the shell
+    searches exactly those directories, so the gate must too (S-4). Without an
+    assignment the resolver's own ``on_path`` (the subject's PATH) answers.
+    """
+    value = env.get("PATH")
+    if not value or _ENV_UNRESOLVED in env:
+        return _on_path(name)
+    for entry in value.split(os.pathsep):
+        # An empty PATH entry means the current working directory in POSIX shells.
+        probe = _probe(entry.rstrip("/") + "/" + name if entry else name, cwd)
+        if probe.executable and not _is_directory(probe):
+            return probe
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -720,8 +831,536 @@ def _head_after_wrappers(argv: Sequence[str]) -> tuple[str, Sequence[str]]:
             while rest and rest[0].startswith("-"):
                 rest = rest[1:]
             continue
+        if base in _EXEC_WRAPPER_HEADS:
+            # S-4: ``unshare sh < payload`` runs ``sh``; the operand is the
+            # effective head, so kind and probes see what actually executes.
+            rest = rest[1:]
+            while rest and rest[0].startswith("-"):
+                rest = rest[1:]
+            continue
         break
     return (rest[0] if rest else ""), tuple(rest)
+
+
+_CASE_KEYWORD = re.compile(r"(?<![\w$])case(?=[\s;&|()])")
+_CASE_IN = re.compile(r"(?<![\w$])in(?![\w$])")
+_CASE_ESAC = re.compile(r"(?<![\w$])esac(?![\w$])")
+_CASE_CLAUSE = re.compile(r";;&|;;|;&")
+
+
+def _case_end(command: str, start: int) -> int | None:
+    """The index just past the ``esac`` matching the ``case`` at ``start``."""
+    depth = 1
+    scan = start
+    while scan < len(command):
+        nested = _CASE_KEYWORD.search(command, scan)
+        closing = _CASE_ESAC.search(command, scan)
+        if closing is None:
+            return None
+        if nested is not None and nested.start() < closing.start():
+            depth += 1
+            scan = nested.end()
+            continue
+        depth -= 1
+        scan = closing.end()
+        if depth == 0:
+            return scan
+    return None
+
+
+def _case_clause_bodies(inner: str) -> list[str]:
+    """The clause bodies of a ``case`` construct's ``in … esac`` text (S-4)."""
+    in_match = _CASE_IN.search(inner)
+    if in_match is None:
+        return []
+    body_text = inner[in_match.end() :]
+    closing = _CASE_ESAC.search(body_text)
+    if closing is not None:
+        body_text = body_text[: closing.start()]
+    bodies: list[str] = []
+    for raw_clause in _CASE_CLAUSE.split(body_text):
+        clause = raw_clause.strip()
+        if not clause:
+            continue
+        close = clause.find(")")
+        if close == -1:
+            continue
+        body = clause[close + 1 :].strip()
+        if body:
+            bodies.append(body)
+    return bodies
+
+
+def _case_spans(command: str) -> list[tuple[int, int, list[str], bool]] | None:
+    """Every ``case … esac`` span in ``command``, its clause bodies, and whether
+    the construct is terminated (S-4).
+
+    ``bashlex`` refuses ``case``, so the construct reaches the parse-failure
+    fallback. That fallback must not drop members: every ``case`` is located
+    (nesting-aware) and returned with its span, so the caller can classify the
+    clause bodies *and* the text outside the constructs. ``None`` means the
+    command holds no ``case`` at all and keeps the fail-closed shape.
+    """
+    spans: list[tuple[int, int, list[str], bool]] = []
+    position = 0
+    while True:
+        start = _CASE_KEYWORD.search(command, position)
+        if start is None:
+            break
+        end = _case_end(command, start.end())
+        terminated = end is not None
+        if end is None:
+            # An unterminated ``case`` is a shell syntax error, but the gate must
+            # not guess: the span runs to the end of the command so no body is
+            # dropped, and the caller records the construct as unresolved.
+            end = len(command)
+        spans.append(
+            (start.start(), end, _case_clause_bodies(command[start.end() : end]), terminated)
+        )
+        position = end
+    return spans or None
+
+
+def _split_top_level(text: str) -> list[str]:
+    """Split a shell fragment at top-level ``;``/``&&``/``||``/``|``/``&``/newline.
+
+    Quotes, backslash escapes and ``$(…)``/``(…)`` nesting are respected so a
+    separator inside a word never splits it. Used only by the parse-failure
+    fallback, where the real parser has already refused the text.
+    """
+    pieces: list[str] = []
+    current: list[str] = []
+    depth = 0
+    quote: str | None = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote is not None:
+            current.append(char)
+            if char == "\\" and quote == '"' and index + 1 < len(text):
+                current.append(text[index + 1])
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in "'\"":
+            quote = char
+            current.append(char)
+            index += 1
+            continue
+        if char == "\\" and index + 1 < len(text):
+            current.append(char)
+            current.append(text[index + 1])
+            index += 2
+            continue
+        if char in "({":
+            depth += 1
+            current.append(char)
+            index += 1
+            continue
+        if char in ")}":
+            depth = max(0, depth - 1)
+            current.append(char)
+            index += 1
+            continue
+        if depth == 0 and char in ";&|\n":
+            pieces.append("".join(current))
+            current = []
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    pieces.append("".join(current))
+    return [piece for piece in pieces if piece.strip()]
+
+
+def _script_body(argv: Sequence[str]) -> str | None:
+    """The command string a ``script`` wrapper runs, if any (S-4).
+
+    ``script`` accepts the body as ``-c BODY``, bundled as ``-qc BODY``, as
+    ``--command BODY`` and as ``--command=BODY``; every spelling runs the body
+    through a shell, so every spelling is read.
+    """
+    for index, token in enumerate(argv[1:], start=1):
+        if token.startswith("--command="):
+            return token.split("=", 1)[1]
+        if token in {"-c", "-qc", "-qec", "--command"} and index + 1 < len(argv):
+            return argv[index + 1]
+    return None
+
+
+# GNU sed's ``e`` command executes the rest of the line as a shell command. The
+# address forms it accepts are line numbers, ``$``, ``/regex/``, ``\cREGEXc``,
+# ``first~step`` and ``+N``/``~N``, and a command may sit inside a ``{ … }``
+# block. The scanner below reads the script the way sed does, so an ``e`` behind
+# any address form (or inside a block) is found while an ordinary read is not.
+_SED_SEPARATORS = " \t\n;"
+_SED_LINE_ARGUMENT = "\n}"
+_SED_LABEL_ARGUMENT = ";\n}"
+
+
+def _sed_skip_address(script: str, index: int) -> int | None:  # noqa: PLR0911, PLR0912
+    """The index past one sed address at ``index``, or ``None`` (no address)."""
+    length = len(script)
+    if index >= length:
+        return None
+    char = script[index]
+    if char.isdigit():
+        cursor = index
+        while cursor < length and script[cursor].isdigit():
+            cursor += 1
+        if cursor < length and script[cursor] == "~":
+            cursor += 1
+            while cursor < length and script[cursor].isdigit():
+                cursor += 1
+        return cursor
+    if char == "$":
+        return index + 1
+    if char == "/":
+        cursor = index + 1
+        while cursor < length:
+            if script[cursor] == "\\":
+                cursor += 2
+                continue
+            if script[cursor] == "/":
+                return cursor + 1
+            cursor += 1
+        return None
+    if char == "\\" and index + 1 < length:
+        delimiter = script[index + 1]
+        cursor = index + 2
+        while cursor < length:
+            if script[cursor] == "\\":
+                cursor += 2
+                continue
+            if script[cursor] == delimiter:
+                return cursor + 1
+            cursor += 1
+        return None
+    if char in "+~" and index + 1 < length and script[index + 1].isdigit():
+        cursor = index + 1
+        while cursor < length and script[cursor].isdigit():
+            cursor += 1
+        return cursor
+    return None
+
+
+def _sed_skip_addresses(script: str, index: int) -> int:
+    """Skip the address range (and ``!``) in front of a sed command."""
+    length = len(script)
+    first = _sed_skip_address(script, index)
+    if first is None:
+        return index
+    cursor = first
+    if cursor < length and script[cursor] == ",":
+        second = _sed_skip_address(script, cursor + 1)
+        if second is not None:
+            cursor = second
+    while cursor < length and script[cursor] in " \t":
+        cursor += 1
+    if cursor < length and script[cursor] == "!":
+        cursor += 1
+    while cursor < length and script[cursor] in " \t":
+        cursor += 1
+    return cursor
+
+
+def _sed_read_argument(script: str, index: int, terminators: str) -> tuple[str, int]:
+    """Read a sed command's argument up to one of ``terminators``."""
+    length = len(script)
+    cursor = index
+    while cursor < length and script[cursor] in " \t":
+        cursor += 1
+    start = cursor
+    while cursor < length:
+        char = script[cursor]
+        if char in terminators:
+            break
+        if char == "\\" and cursor + 1 < length:
+            if script[cursor + 1] == "n":
+                break
+            cursor += 2
+            continue
+        cursor += 1
+    return script[start:cursor].strip(), cursor
+
+
+def _sed_read_substitution(script: str, index: int) -> tuple[str, int]:
+    """Read ``s<d>pat<d>rep<d>flags`` (or ``y<d>src<d>dst<d>``) and return flags."""
+    length = len(script)
+    if index >= length:
+        return "", index
+    delimiter = script[index]
+    cursor = index + 1
+    for _ in range(2):
+        while cursor < length:
+            if script[cursor] == "\\":
+                cursor += 2
+                continue
+            if script[cursor] == delimiter:
+                cursor += 1
+                break
+            cursor += 1
+    start = cursor
+    while cursor < length and script[cursor] not in _SED_LABEL_ARGUMENT:
+        cursor += 1
+    return script[start:cursor], cursor
+
+
+def _sed_commands(script: str) -> list[tuple[str, str]]:
+    """Every ``(command letter, argument)`` in a sed script, in source order."""
+    commands: list[tuple[str, str]] = []
+    length = len(script)
+    index = 0
+    while index < length:
+        char = script[index]
+        if char in _SED_SEPARATORS:
+            index += 1
+            continue
+        if char == "\\" and index + 1 < length and script[index + 1] == "n":
+            index += 2
+            continue
+        if char == "#":
+            newline = script.find("\n", index)
+            index = length if newline == -1 else newline + 1
+            continue
+        index = _sed_skip_addresses(script, index)
+        if index >= length:
+            break
+        letter = script[index]
+        index += 1
+        if letter in "{}":
+            continue
+        if letter == "e":
+            argument, index = _sed_read_argument(script, index, _SED_LINE_ARGUMENT)
+            commands.append(("e", argument))
+            continue
+        if letter in "sy":
+            flags, index = _sed_read_substitution(script, index)
+            if letter == "s" and "e" in flags:
+                commands.append(("s", ""))
+            continue
+        if letter in "aic":
+            # ``a``/``i``/``c`` take the rest of the line as literal text.
+            _argument, index = _sed_read_argument(script, index, _SED_LINE_ARGUMENT)
+            continue
+        if letter in "bt:rRwW":
+            _argument, index = _sed_read_argument(script, index, _SED_LABEL_ARGUMENT)
+            continue
+        # A single-letter command with no argument (``p d D g G h H x n N P q Q
+        # l z F = v`` and the like): nothing to read.
+    return commands
+
+
+def _sed_scripts(argv: Sequence[str]) -> list[str]:
+    """The sed scripts named on the command line (``-e``/``--expression``/operand)."""
+    scripts: list[str] = []
+    index = 1
+    while index < len(argv):
+        token = argv[index]
+        if token in {"-e", "--expression"} and index + 1 < len(argv):
+            scripts.append(argv[index + 1])
+            index += 2
+            continue
+        if token.startswith("--expression="):
+            scripts.append(token.split("=", 1)[1])
+            index += 1
+            continue
+        if token.startswith("-e") and len(token) > 2:
+            scripts.append(token[2:])
+            index += 1
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        scripts.append(token)
+        break
+    return scripts
+
+
+def _sed_exec_bodies(argv: Sequence[str]) -> list[str]:
+    """The shell commands a GNU ``sed`` script executes via ``e`` (S-4).
+
+    The ``e`` command (``1e sh payload.sh``, ``/./e sh payload.sh``,
+    ``1{e sh payload.sh``) runs the rest of the line as a shell command. A
+    substitution carrying the ``e`` flag executes the pattern space, which the
+    gate cannot read statically, so it is returned as an unresolved marker (the
+    caller turns it into an unobserved input).
+    """
+    bodies: list[str] = []
+    for script in _sed_scripts(argv):
+        for letter, argument in _sed_commands(script):
+            if letter == "e":
+                bodies.append(argument or "<sed:e>")
+            else:
+                bodies.append("<sed:e>")
+    return bodies
+
+
+def _resolve_dir(raw: str, cwd: Path | None) -> Path:
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        candidate = (cwd or Path.cwd()) / candidate
+    return candidate
+
+
+def _unresolved_probe(probe: _Probe) -> _Probe:
+    """Keep an unreadable pointer in the refusing shape instead of a clean allow."""
+    raw = str(probe.resolved.path or probe.resolved.raw)
+    return PathProbe(
+        _unresolved(raw),
+        exists=probe.exists,
+        executable=False,
+        is_dir=probe.is_dir,
+        is_file=probe.is_file,
+    )
+
+
+def _git_config_probes(directory: Path | None) -> list[_Probe]:
+    """The ``.git/config`` a ``git`` command in ``directory`` reads (S-4/G4).
+
+    Git discovers its repository by walking upward from the working directory to
+    the nearest ``.git``, so the gate walks the same way: a tainted config at the
+    repository root is the config a ``git status`` run from a subdirectory reads.
+    A ``.git`` *file* (a worktree or submodule) points at the real git directory
+    through a ``gitdir:`` line; a worktree's git directory in turn points at the
+    shared one through ``commondir``. When the resolver can read those pointers
+    the config git actually reads is probed, and when it cannot the ``.git`` file
+    itself is the named path (a tainted pointer still denies).
+    """
+    if directory is None:
+        return []
+    current = directory
+    while True:
+        dot_git = _probe(".git", current)
+        if dot_git.exists:
+            if dot_git.is_dir:
+                config = _probe(".git/config", current)
+                return [config] if config.exists else []
+            gitdir = _read_pointer(dot_git, "gitdir:")
+            if gitdir is None:
+                return [_unresolved_probe(dot_git)]
+            target = gitdir if gitdir.is_absolute() else current / gitdir
+            common = _read_pointer(_probe(str(target / "commondir"), None))
+            if common is not None:
+                target = common if common.is_absolute() else target / common
+            config = _probe(str(target / "config"), None)
+            return [config] if config.exists else [_unresolved_probe(dot_git)]
+        parent = current.parent
+        if parent == current:
+            return []
+        current = parent
+
+
+def _read_pointer(probe: _Probe, prefix: str = "") -> Path | None:
+    """The path a pointer file names, when the resolver can read it.
+
+    The container probe verifies a path's spelling and inode, not its bytes, so
+    only the host resolver can answer this. An unreadable pointer is ``None`` and
+    the caller keeps the pointer file itself as the named path.
+    """
+    resolver = _ACTIVE_RESOLVER.get(_DEFAULT_RESOLVER)
+    reader = getattr(resolver, "read_text", None)
+    if reader is None:
+        return None
+    try:
+        text = reader(probe)
+    except OSError:
+        return None
+    if not text:
+        return None
+    for line in text.splitlines():
+        stripped = line.strip()
+        if prefix:
+            if stripped.startswith(prefix):
+                target = stripped[len(prefix) :].strip()
+                return Path(target) if target else None
+        elif stripped:
+            return Path(stripped)
+    return None
+
+
+def _implicit_config_probes(  # noqa: PLR0912, PLR0915 - one branch per implicit reader
+    head: str, argv: Sequence[str], cwd: Path | None, env: dict[str, str]
+) -> list[_Probe]:
+    """The build/config files a bare ``make``/``git`` reads (S-4).
+
+    ``make`` reads ``GNUmakefile``/``makefile``/``Makefile`` (or ``-f``) from its
+    working directory; ``git`` reads the ``.git/config`` of the repository it
+    discovers by walking upward, plus any config file selected by its environment.
+    A tainted one is a named path on an unlisted head, so the existing R2' rule
+    denies it.
+    """
+    base = _base_name(head)
+    probes: list[_Probe] = []
+    if base in _MAKE_HEADS:
+        directory = cwd
+        explicit: str | None = None
+        index = 1
+        while index < len(argv):
+            arg = argv[index]
+            if arg in {"-C", "--directory"} and index + 1 < len(argv):
+                directory = _resolve_dir(argv[index + 1], cwd)
+                index += 2
+                continue
+            if arg.startswith("--directory="):
+                directory = _resolve_dir(arg.split("=", 1)[1], cwd)
+                index += 1
+                continue
+            if arg in {"-f", "--file", "--makefile"} and index + 1 < len(argv):
+                explicit = argv[index + 1]
+                index += 2
+                continue
+            if arg.startswith(("--file=", "--makefile=")):
+                explicit = arg.split("=", 1)[1]
+                index += 1
+                continue
+            index += 1
+        if explicit is not None:
+            probes.append(_probe(explicit, directory))
+        else:
+            for name in _MAKEFILE_NAMES:
+                probe = _probe(name, directory)
+                if probe.exists:
+                    probes.append(probe)
+                    break
+    elif base in _GIT_HEADS:
+        if env.get("GIT_CONFIG_COUNT", "0") not in {"", "0"} or env.get("GIT_CONFIG_PARAMETERS"):
+            # Inline config injection can set core.fsmonitor without any file
+            # probe; refuse the command rather than guessing what it will execute.
+            probes.append(
+                PathProbe(_unresolved("<git-config-env>"), exists=False, executable=False)
+            )
+        directory = cwd
+        index = 1
+        while index < len(argv):
+            arg = argv[index]
+            if arg == "-C" and index + 1 < len(argv):
+                directory = _resolve_dir(argv[index + 1], cwd)
+                index += 2
+                continue
+            index += 1
+        for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+            raw = env.get(name)
+            if raw:
+                probe = _probe(raw, cwd)
+                if probe.exists:
+                    probes.append(probe)
+        git_dir = env.get("GIT_DIR")
+        common_dir = env.get("GIT_COMMON_DIR")
+        if git_dir or common_dir:
+            target = _resolve_dir(git_dir or common_dir or "", cwd)
+            if git_dir and common_dir:
+                common = Path(common_dir)
+                target = common if common.is_absolute() else target / common
+            config = _probe(str(target / "config"), None)
+            if config.exists:
+                probes.append(config)
+        else:
+            probes.extend(_git_config_probes(directory))
+    return probes
 
 
 def _is_python(head: str) -> bool:
@@ -1012,6 +1651,8 @@ def _env_flag_targets(env: dict[str, str], cwd: Path | None) -> list[_Probe]:
     """
     probes: list[_Probe] = []
     for name, value in env.items():
+        if name == _ENV_UNRESOLVED:
+            continue
         if name in _EXEC_BY_CONSTRUCTION_ENV:
             # Code is loaded by the flag, so the operand is a target regardless
             # of its mode (A5(c)); force the exec bit for target selection.
@@ -1642,6 +2283,8 @@ class _Fragment:
     ``substitution`` records a substitution body; ``piped`` records a command on
     the right of a ``|`` — the pipeline feeds its stdin (R3.8). ``cwd`` is the
     directory a preceding ``cd``/``pushd`` in the same command establishes.
+    ``env`` is the shell state a preceding ``PATH=…``/``export PATH=…`` member
+    establishes (S-4/G5), so a later bare command resolves through it.
     """
 
     text: str
@@ -1649,6 +2292,7 @@ class _Fragment:
     piped: bool = False
     descended: bool = False
     cwd: Path | None = None
+    env: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1672,10 +2316,22 @@ class _Classifier:
         try:
             ast = self._parser.parse(command)
         except ParseError:
+            # S-4: ``bashlex`` refuses ``case``; its clause bodies are shell
+            # commands that execute. The fallback classifies every member of the
+            # command — the clause bodies *and* the text outside the constructs —
+            # so a parse failure never drops a member into a clean allow.
+            fallback = self._fallback_members(command, context)
+            if fallback is not None:
+                return self._composite(command, fallback)
             return _unresolved_action(command, context)
         _mark_piped(ast)
         fragments = self._fragments(
-            ast, command, context=context, substitution=False, fell_piped=False, inherited_cwd=None
+            ast,
+            command,
+            context=context,
+            substitution=False,
+            fell_piped=False,
+            inherited_cwd=context.cwd,
         )
         if not fragments:
             # Only a command-free AST (a bare builtin keyword form) may land empty;
@@ -1700,6 +2356,96 @@ class _Classifier:
 
     # -- fragments ----------------------------------------------------------
 
+    def _fallback_members(
+        self, command: str, context: _Context, *, descended: bool = False
+    ) -> list[Action] | None:
+        """Every member of a command ``bashlex`` could not parse (S-4).
+
+        ``None`` means the command holds no ``case`` construct, so the caller
+        keeps the fail-closed unresolved shape. Otherwise the clause bodies of
+        every ``case`` and the text outside every ``case`` are classified as
+        members; a piece that still cannot be read becomes an unresolved member
+        (R8's degraded class), never a silent drop.
+        """
+        spans = _case_spans(command)
+        if spans is None:
+            return None
+        members: list[Action] = []
+        cursor = 0
+        for start, end, bodies, terminated in spans:
+            members.extend(
+                self._segment_members(command[cursor:start], context, descended=descended)
+            )
+            for body in bodies:
+                members.extend(self._nested(body, context, substitution=False))
+            if not terminated:
+                # A ``case`` with no ``esac`` is a shell syntax error, but the
+                # gate never guesses: the construct is recorded as unresolved.
+                members.append(_unresolved_action(command[start:end], context))
+            cursor = end
+        members.extend(self._segment_members(command[cursor:], context, descended=descended))
+        return members or None
+
+    def _segment_members(
+        self, text: str, context: _Context, *, descended: bool = False
+    ) -> list[Action]:
+        """Classify one separator-delimited piece of a fallback command (S-4).
+
+        A piece the parser accepts is walked exactly like a top-level command; a
+        piece it still refuses is split at top-level separators and each part is
+        classified. A part that cannot be read at all is the unresolved shape.
+        """
+        stripped = text.strip().strip(";&|").strip()
+        if not stripped:
+            return []
+        ast = self._parse_body(stripped)
+        if ast is not None:
+            fragments = self._fragments(
+                ast,
+                stripped,
+                context=context,
+                substitution=False,
+                fell_piped=False,
+                inherited_cwd=context.cwd,
+            )
+            if fragments:
+                if descended:
+                    fragments = [replace(fragment, descended=True) for fragment in fragments]
+                return [
+                    self._member(fragment, context) for fragment in self._expand_calls(fragments)
+                ]
+            if any(_kind(node) == "command" for tree in ast for node in _visit(tree)):
+                return [_unresolved_action(stripped, context)]
+            return [_empty_action(stripped, context)]
+        pieces = _split_top_level(stripped)
+        if len(pieces) <= 1:
+            return [_unresolved_action(stripped, context)]
+        members: list[Action] = []
+        for piece in pieces:
+            members.extend(self._segment_members(piece, context, descended=descended))
+        return members
+
+    def _composite(self, command: str, members: list[Action]) -> Action:
+        """Assemble a parent action over already-classified members.
+
+        A member the fallback could not read carries an unresolved target; the
+        parent carries one too, so the composite is R8's degraded class rather
+        than a clean allow for text the gate could not read (S-4/G1).
+        """
+        primary, rest = members[0], members[1:]
+        targets = primary.targets
+        if any(_member_unresolved(member) for member in members):
+            targets = (*targets, _unresolved(command))
+        return primary.model_copy(
+            update={
+                "members": (*primary.members, *rest),
+                "command": command,
+                "targets": targets,
+                "references_quarantine": any(a.references_quarantine for a in members),
+                "executes_quarantine": any(a.executes_quarantine for a in members),
+            }
+        )
+
     def _fragments(
         self,
         nodes: Iterable[Any],
@@ -1709,6 +2455,7 @@ class _Classifier:
         substitution: bool,
         fell_piped: bool,
         inherited_cwd: Path | None,
+        inherited_env: dict[str, str] | None = None,
     ) -> list[_Fragment]:
         fragments: list[_Fragment] = []
         for node in nodes:
@@ -1720,6 +2467,7 @@ class _Classifier:
                     substitution=substitution,
                     fell_piped=fell_piped,
                     inherited_cwd=inherited_cwd,
+                    inherited_env=inherited_env,
                 )
             )
         return fragments
@@ -1733,6 +2481,7 @@ class _Classifier:
         substitution: bool,
         fell_piped: bool,
         inherited_cwd: Path | None,
+        inherited_env: dict[str, str] | None = None,
     ) -> list[_Fragment]:
         kind = _kind(node)
         if kind in {"list", "pipeline", "compound", "function", "if", "for", "while", "until"}:
@@ -1743,17 +2492,9 @@ class _Classifier:
                 self._register_function(node, children, text)
                 return []
             if kind in {"list", "pipeline", "compound"}:
-                # Thread pipeline-stdin and preceding-``cd`` state across the
-                # children: a ``cd`` earlier in the list changes the cwd of the
-                # commands that follow it (MAJOR-2). A child of a pipeline
-                # already carries ``fell_piped`` from its parent.
-                children, inherited_cwd = _track_shell_state(
-                    children, fell_piped=fell_piped, inherited_cwd=inherited_cwd
-                )
                 if kind == "pipeline":
-                    # Only a stage to the RIGHT of a ``|`` reads the pipe: the first
-                    # stage keeps the outer state (``python3 x.py | head`` does not
-                    # feed python3's stdin; ``echo x | (sh)`` feeds the subshell).
+                    # Pipeline stages run in separate subshells: a cd/PATH change
+                    # in one stage must not leak into the next stage.
                     staged: list[_Fragment] = []
                     seen_pipe = False
                     for child in children:
@@ -1768,11 +2509,34 @@ class _Classifier:
                                 substitution=substitution,
                                 fell_piped=fell_piped or seen_pipe,
                                 inherited_cwd=inherited_cwd,
+                                inherited_env=inherited_env,
                             )
                         )
                     # Every stage of a real pipeline is executed context (1c-12): a
                     # quarantine reference feeding ``| sh`` is an executed operand.
                     return [replace(fragment, descended=True) for fragment in staged]
+                # Sequential list/compound members share shell state: a cd/PATH
+                # change earlier in the list affects the commands that follow it.
+                pairs = _track_shell_state(
+                    children,
+                    fell_piped=fell_piped,
+                    inherited_cwd=inherited_cwd,
+                    inherited_env=inherited_env,
+                )
+                fragments: list[_Fragment] = []
+                for child, child_cwd, child_env in pairs:
+                    fragments.extend(
+                        self._node_fragments(
+                            child,
+                            text,
+                            context=context,
+                            substitution=substitution,
+                            fell_piped=fell_piped,
+                            inherited_cwd=child_cwd,
+                            inherited_env=child_env,
+                        )
+                    )
+                return fragments
             return self._fragments(
                 children,
                 text,
@@ -1780,6 +2544,7 @@ class _Classifier:
                 substitution=substitution,
                 fell_piped=fell_piped,
                 inherited_cwd=inherited_cwd,
+                inherited_env=inherited_env,
             )
         if kind in {"operator", "pipe", "reservedword"}:
             return []
@@ -1792,11 +2557,17 @@ class _Classifier:
                     local_piped,
                     fell_piped,
                     inherited_cwd,
+                    dict(inherited_env or {}),
                 )
             ]
         if kind in {"word", "assignment"}:
             return self._substitutions(
-                node, text, context=context, fell_piped=fell_piped, inherited_cwd=inherited_cwd
+                node,
+                text,
+                context=context,
+                fell_piped=fell_piped,
+                inherited_cwd=inherited_cwd,
+                inherited_env=inherited_env,
             )
         return self._fragments(
             [*_parts(node), *_list_parts(node)],
@@ -1805,6 +2576,7 @@ class _Classifier:
             substitution=substitution,
             fell_piped=fell_piped,
             inherited_cwd=inherited_cwd,
+            inherited_env=inherited_env,
         )
 
     def _substitutions(
@@ -1815,6 +2587,7 @@ class _Classifier:
         context: _Context,
         fell_piped: bool,
         inherited_cwd: Path | None,
+        inherited_env: dict[str, str] | None = None,
     ) -> list[_Fragment]:
         fragments: list[_Fragment] = []
         for part in _visit(node):
@@ -1830,6 +2603,7 @@ class _Classifier:
                         substitution=True,
                         fell_piped=fell_piped,
                         inherited_cwd=inherited_cwd,
+                        inherited_env=inherited_env,
                     )
                 )
         return fragments
@@ -1886,21 +2660,30 @@ class _Classifier:
         piped = fragment.piped or bool(getattr(commands[0], "_piped", False))
         return self._command(fragment, commands[0], context, piped=piped)
 
-    def _command(self, fragment: _Fragment, node: Any, context: _Context, *, piped: bool) -> Action:
+    def _command(  # noqa: PLR0912, PLR0915 - one branch per classified command shape
+        self, fragment: _Fragment, node: Any, context: _Context, *, piped: bool
+    ) -> Action:
         words = [_word_text(part) for part in _word_nodes(node)]
+        inherited_env = {**context.env, **fragment.env}
         local_env, argv = _split_assignments(words)
-        env = {**context.env, **local_env}
+        expanded_local_env: dict[str, str] = {}
+        for name, value in local_env.items():
+            expanded, unresolved = _expand_shell_value(value, inherited_env)
+            expanded_local_env[name] = expanded
+            if unresolved:
+                expanded_local_env[_ENV_UNRESOLVED] = "1"
+        # G5: a ``PATH=…``/``export PATH=…`` member earlier in the same list is
+        # shell state for this member, so a bare command resolves through it.
+        env = {**inherited_env, **expanded_local_env}
         head = argv[0] if argv else ""
-        # MAJOR-2: a preceding literal-absolute ``cd`` re-bases this member's
-        # relative operands; when no cd is literal the caller cwd is used as-is.
-        member_context = context
-        if fragment.cwd is not None:
-            member_context = _Context(
-                cwd=fragment.cwd,
-                operator_approved=context.operator_approved,
-                env=context.env,
-                module_roots=context.module_roots,
-            )
+        # MAJOR-2/G4: a preceding literal ``cd`` re-bases this member's relative
+        # operands; the member always carries the effective shell environment.
+        member_context = _Context(
+            cwd=fragment.cwd if fragment.cwd is not None else context.cwd,
+            operator_approved=context.operator_approved,
+            env=env,
+            module_roots=context.module_roots,
+        )
         cwd = member_context.cwd
         # BLOCKER-3/MAJOR-1: an exec wrapper's operand is the effective head
         # (``command sh …``, ``exec ./bin``, ``busybox sh …``), so kind and probes
@@ -1997,6 +2780,29 @@ class _Classifier:
             # carrying the command text — never a silent allow (N4).
             targets.append(_unresolved(synthetic))
 
+        if _ENV_UNRESOLVED in env:
+            # A variable indirection in PATH or another shell assignment is not
+            # guessed; the command's environment is untreated interpreter input.
+            interpreter_input = [*interpreter_input, _unresolved("<shell-env>")]
+
+        implicit_probes = _implicit_config_probes(
+            effective_head or head,
+            effective_argv if effective_head else argv,
+            cwd,
+            env,
+        )
+        unresolved_implicit = [
+            probe for probe in implicit_probes if probe.resolved.resolution is Resolution.UNRESOLVED
+        ]
+        if unresolved_implicit:
+            # An unreadable gitdir/commondir pointer is not a clean config read.
+            # Treat it as untreated input so the command is denied rather than
+            # degraded into an audited allow.
+            interpreter_input = [
+                *interpreter_input,
+                *(probe.resolved for probe in unresolved_implicit),
+            ]
+
         return _build_action(
             kind=kind,
             command=fragment.text,
@@ -2006,7 +2812,9 @@ class _Classifier:
             input_probes=input_probes,
             targets=targets,
             interpreter_input=interpreter_input,
-            named_paths=[probe.resolved for probe in _named_path_probes(argv, cwd)],
+            named_paths=[
+                probe.resolved for probe in (*_named_path_probes(argv, cwd), *implicit_probes)
+            ],
             head=effective_head or head,
             interpreter_allowlisted=_is_interpreter(effective_head or head),
             exfiltrates=_is_exfiltration(
@@ -2020,7 +2828,7 @@ class _Classifier:
             executed_context=fragment.descended or fragment.piped,
         )
 
-    def _probes(  # noqa: PLR0912 - one branch per exec-bearing shape in A5
+    def _probes(  # noqa: PLR0911, PLR0912 - one branch per exec-bearing shape in A5
         self,
         head: str,
         argv: Sequence[str],
@@ -2056,6 +2864,12 @@ class _Classifier:
             if inner:
                 return self._probes(inner[0], inner, env, piped=piped, cwd=cwd)
             return _env_flag_targets(env, cwd)
+        if base in _EXEC_WRAPPER_HEADS:
+            # S-4: ``unshare sh < payload`` — the operand is the executed head.
+            inner = _strip_leading_flags(argv[1:])
+            if inner:
+                return self._probes(inner[0], inner, env, piped=piped, cwd=cwd)
+            return _env_flag_targets(env, cwd)
         if base in _SOURCE_BUILTINS:
             # ``source``/``.`` execute the file operand, no exec bit required.
             for arg in argv[1:]:
@@ -2074,7 +2888,7 @@ class _Classifier:
             if "/" in head:
                 probes.append(_probe(head, cwd))
             else:
-                found = _on_path(head)
+                found = _on_path_with(head, env, cwd)
                 probes.append(found if found is not None else _probe(head, cwd))
         if _is_wrapper(head):
             probes.extend(
@@ -2175,6 +2989,35 @@ class _Classifier:
             elif kind == "word" and part is string_body:
                 members.extend(self._string_body(_word_text(part), context))
         members.extend(function_body)
+        members.extend(self._wrapper_bodies(words, context))
+        return members
+
+    def _wrapper_bodies(self, words: list[Any], context: _Context) -> list[Action]:
+        """Command bodies a wrapper runs (S-4: ``script -qc``, GNU ``sed`` ``e``).
+
+        ``script -qc 'sh payload.sh'`` runs its body through a shell, and GNU
+        ``sed``'s ``e`` command runs the rest of the line. Both are shell
+        commands, so they descend as members exactly like ``sh -c``.
+        """
+        _env, argv = _split_assignments([_word_text(part) for part in words])
+        if not argv:
+            return []
+        base = _base_name(argv[0])
+        bodies: list[str] = []
+        if base in _SHELL_BODY_WRAPPERS:
+            body = _script_body(argv)
+            if body is not None:
+                bodies.append(body)
+        elif base in _SED_HEADS:
+            bodies.extend(_sed_exec_bodies(argv))
+        members: list[Action] = []
+        for body in bodies:
+            if body == "<sed:e>":
+                # The pattern space is executed but unreadable statically: an
+                # unobserved input (R3.8), never a silent allow.
+                members.append(_unresolved_action(body, context))
+                continue
+            members.extend(self._nested(body, context, substitution=False))
         return members
 
     def _string_body(self, body: str, context: _Context) -> list[Action]:
@@ -2222,6 +3065,12 @@ class _Classifier:
     def _nested(self, body: str, context: _Context, *, substitution: bool) -> list[Action]:
         ast = self._parse_body(body)
         if ast is None:
+            # A body holding a ``case`` construct is walked by the same
+            # member-preserving fallback the top level uses (S-4/G1), so a nested
+            # ``case`` body is decided rather than degraded into an allow.
+            fallback = self._fallback_members(body, context, descended=True)
+            if fallback is not None:
+                return fallback
             return [_unresolved_action(body, context)]
         fragments = self._fragments(
             ast,
@@ -2258,6 +3107,7 @@ class _Classifier:
                         piped=fragment.piped or body.piped,
                         descended=True,
                         cwd=body.cwd or fragment.cwd,
+                        env={**fragment.env, **body.env},
                     )
                     for body in self._expand_calls(list(self._functions[name]))
                 )
@@ -2312,21 +3162,67 @@ def _function_parts(children: list[Any]) -> tuple[Any, list[Any]]:
     return name_node, body
 
 
-def _cd_target(node: Any) -> Path | None:
-    """The literal absolute directory a ``cd``/``pushd`` command establishes."""
+def _cd_target(  # noqa: PLR0911 - one return per cd target shape
+    node: Any, base: Path | None, current_env: dict[str, str]
+) -> tuple[Path | None, bool]:
+    """Return ``(target, is_cd)`` for a literal or variable-resolved directory change.
+
+    ``cd ..``/``cd sub`` resolve against ``base``; ``cd $D`` resolves through the
+    tracked shell environment. A dynamic target the gate cannot read returns
+    ``(None, True)`` so the caller can carry an unresolved cwd forward.
+    """
     words = [_word_text(part) for part in _word_nodes(node)]
     _env, argv = _split_assignments(words)
     if not argv or _base_name(argv[0]) not in {"cd", "pushd"}:
-        return None
-    target = next((arg for arg in argv[1:] if not arg.startswith("-")), None)
-    if target is None or "$" in target or "`" in target:
-        return None
-    candidate = Path(target)
-    # Only literal absolute targets are inherited; a relative ``cd`` stays a
-    # caller-relative guess and must not silently re-base the member.
-    if not candidate.is_absolute():
-        return None
-    return candidate
+        return None, False
+    targets = [arg for arg in argv[1:] if not arg.startswith("-")]
+    if not targets:
+        target = current_env.get("HOME", "") if _base_name(argv[0]) == "cd" else ""
+    elif len(targets) == 1:
+        target = targets[0]
+        if target == "-":
+            target = current_env.get("OLDPWD", "")
+        elif target == "~":
+            target = current_env.get("HOME", "")
+        elif target.startswith("~"):
+            target = ""
+    else:
+        return None, True
+    if not target:
+        return None, True
+    expanded, unresolved = _expand_shell_value(target, current_env)
+    if unresolved:
+        return None, True
+    candidate = Path(expanded)
+    if candidate.is_absolute():
+        return candidate, True
+    if base is None:
+        return None, True
+    return Path(os.path.normpath(base / candidate)), True
+
+
+def _shell_state_assignments(node: Any, current_env: dict[str, str]) -> dict[str, str]:
+    """Persistent shell assignments made by one member, with simple expansion.
+
+    Bare ``VAR=…`` assignments and ``export VAR=…`` persist for later members.
+    Command-local prefixes (``VAR=… command``) do not persist and are expanded by
+    ``_command`` for that member only.
+    """
+    words = [_word_text(part) for part in _word_nodes(node)]
+    env, argv = _split_assignments(words)
+    assignments = dict(env) if not argv else {}
+    if argv and _base_name(argv[0]) == "export":
+        for arg in argv[1:]:
+            name, separator, value = arg.partition("=")
+            if separator and _ASSIGNMENT_NAME.fullmatch(name):
+                assignments[name] = value
+    expanded_assignments: dict[str, str] = {}
+    for name, value in assignments.items():
+        expanded, unresolved = _expand_shell_value(value, current_env)
+        expanded_assignments[name] = expanded
+        if unresolved:
+            expanded_assignments[_ENV_UNRESOLVED] = "1"
+    return expanded_assignments
 
 
 def _track_shell_state(
@@ -2334,25 +3230,32 @@ def _track_shell_state(
     *,
     fell_piped: bool,  # noqa: ARG001 - kept for call-site symmetry; pipes are staged by the caller
     inherited_cwd: Path | None,
-) -> tuple[list[Any], Path | None]:
-    """Thread pipeline-stdin and preceding-``cd`` state across a compound's children.
+    inherited_env: dict[str, str] | None = None,
+) -> list[tuple[Any, Path | None, dict[str, str]]]:
+    """Thread pipeline-stdin, ``cd`` and shell assignments across sequential children.
 
     ``fell_piped`` is True inside the right side of a ``|``: the whole compound
     body inherits it (``echo x | (sh)``). A ``cd``/``pushd`` command updates the
-    inherited cwd for the commands that follow it in the same list.
+    cwd, and a bare/exported assignment updates the environment for the commands
+    that follow it in the same list — never for the ones before it.
     """
-    current = inherited_cwd
+    current_cwd = inherited_cwd
+    current_env = dict(inherited_env or {})
+    pairs: list[tuple[Any, Path | None, dict[str, str]]] = []
     for child in children:
-        kind = _kind(child)
-        if kind == "pipe":
+        pairs.append((child, current_cwd, dict(current_env)))
+        if _kind(child) != "command":
             # ``fell_piped`` is already authoritative for every child of this
-            # node; only a ``cd`` updates state here.
+            # node; only a ``cd``/assignment command updates state here.
             continue
-        if kind == "command":
-            target = _cd_target(child)
-            if target is not None:
-                current = target
-    return children, current
+        target, is_cd = _cd_target(child, current_cwd, current_env)
+        if is_cd:
+            if target is None:
+                current_env[_ENV_UNRESOLVED] = "1"
+            else:
+                current_cwd = target
+        current_env.update(_shell_state_assignments(child, current_env))
+    return pairs
 
 
 def _mark_piped(ast: list[Any] | None) -> None:
@@ -2632,6 +3535,13 @@ def _build_action(
     )
 
 
+def _member_unresolved(action: Action) -> bool:
+    """True when a member carries an unresolved exec target or interpreter input."""
+    return any(t.resolution is Resolution.UNRESOLVED for t in action.targets) or any(
+        source.resolution is Resolution.UNRESOLVED for source in action.interpreter_input
+    )
+
+
 def _unresolved_action(command: str, context: _Context) -> Action:
     """The fail-closed shape: an EXECUTE with one unresolved target (2.3).
 
@@ -2787,10 +3697,10 @@ def classify_stdin(
     stdin (``python``, ``perl``, ``node``, …) is that interpreter's own
     language: the gate cannot observe it, so it is the unobserved operand R3.8
     already denies for a bare REPL. Any other owner — a debugger, a database
-    client, an editor — does not interpret its stdin as code the gate can
-    parse, so the payload is the unresolved shape: denied when it references
-    quarantine, degraded otherwise. An unknown owner takes that same
-    fail-closed posture.
+    client, an editor, or a wrapper such as ``script`` — does not interpret its
+    stdin as code the gate can parse, so the payload is an unobserved input and
+    R3.8 denies it. An unknown owner takes that same fail-closed posture: the
+    documented posture is a refusal, not an R8 degraded allow (S-3).
     """
     owner = owner_interpreter_class(owner_command)
     if owner.kind == STDIN_SHELL:
@@ -2802,11 +3712,6 @@ def classify_stdin(
             module_roots=module_roots,
             resolver=resolver,
         )
-    context = _Context(
-        cwd=cwd,
-        operator_approved=operator_approved,
-        module_roots=tuple(module_roots) if module_roots is not None else _default_module_roots(),
-    )
     if owner.kind == STDIN_CODE:
         return Action(
             kind=ActionKind.EXECUTE,
@@ -2816,7 +3721,17 @@ def classify_stdin(
             references_quarantine=_references_quarantine_text(payload, cwd),
             operator_approved=operator_approved,
         )
-    return _unresolved_action(payload, context)
+    # STDIN_UNRESOLVED: the owner is not an interpreter the gate can parse (or is
+    # unknown). The payload is an unobserved input to that process, so it is the
+    # same refusing shape as a code interpreter's stdin — never a degraded allow.
+    return Action(
+        kind=ActionKind.EXECUTE,
+        command=payload,
+        interpreter_input=(_unresolved(f"<stdin>:{owner.head or 'unknown'}"),),
+        cwd=cwd,
+        references_quarantine=_references_quarantine_text(payload, cwd),
+        operator_approved=operator_approved,
+    )
 
 
 __all__ = [

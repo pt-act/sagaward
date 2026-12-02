@@ -1,51 +1,109 @@
-"""Sagaward Live E1–E4 Experiment Runner — PM-governed, glm-5.2 as external producer.
+"""Sagaward Live E2 Experiment Runner — preregistered gap-dictation re-run.
 
 ROLE PROTOCOL:
-  PM/Dispatcher (Nyx/Eragon): designs the spec, writes this harness, validates outputs.
-  Producer (glm-5.2 via agentrouter): generates all LLM-derived empirical evidence.
-  This file is the PM's instrument — it calls glm-5.2 and records raw outputs.
+  PM/Dispatcher: designs the spec, writes this harness, validates outputs.
+  Producer: generates all LLM-derived empirical evidence.
+  This file is the PM's instrument — it calls the pinned model and records raw outputs.
   The PM does NOT interpret or post-process the model's raw verdicts; it records them.
 
 ARCHITECTURE:
-  - Full propose-dispose (PD): glm-5.2 proposes → deterministic harness disposes
-  - Single-stage baseline (M4): glm-5.2 proposes AND self-confirms, no harness
-  - E2 primary: paired McNemar over FP-arm and FN-arm across all 10 small-gap pairs
-  - Evidence: glm-5.2 raw verdict JSON recorded verbatim; harness verdict is deterministic
+  - Full propose-dispose (PD): the pinned model proposes -> deterministic harness disposes
+  - Single-stage baseline (M4): the pinned model proposes AND self-confirms, no harness
+  - E2 primary: exact one-sided binomial McNemar on the small-gap FP-arm (b, c)
+  - Secondary: continuity-corrected chi-square, labelled diagnostic only
+  - Evidence: raw model verdict JSON recorded verbatim; harness verdict is deterministic
+
+PREREGISTRATION:
+  The locked pre-registration is
+  ``.agents/specs/paper-validation-packet/papers/propose-dispose/specs/
+  propose-dispose-validation/planning/E2-preregistration.md``. The re-review addendum is
+  ``.agents/specs/sagaward-rereview-residuals/validation/evidence/e2/
+  E2-preregistration-rereview.md``. The primary test, direction, stratum, tau, alpha, power
+  floor, and stopping rule are fixed there before any outcome is inspected.
 
 QUARANTINE:
   M4 single-stage mode is gated by SAGAWARD_RESEARCH_SINGLE_STAGE_ABLATION env var.
   This script sets it only for the M4 baseline runs, never during PD runs.
 
 Usage:
-    SAGAWARD_RESEARCH_SINGLE_STAGE_ABLATION=enable-single-stage-self-confirm-research-only \\
-    LLM_API_KEY=sk-... LLM_API_BASE=https://agentrouter.org/v1 SAGAWARD_LLM=glm-5.2 \\
-    uv run python artifacts/run_live_experiments.py
+    uv run python artifacts/run_live_experiments.py --output artifacts/e2_rereview_<run-id>.json
+    uv run python artifacts/run_live_experiments.py --dry-run --output /tmp/e2-dry-run.json
 """
+
+# This is a CLI research script: printing is its output, and it deliberately shells out to
+# Docker/git and opens the configured LLM URL. Those audit rules are not defects here.
+# ruff: noqa: INP001, S603, T201
 
 from __future__ import annotations
 
+import argparse
+import contextlib
+import csv
+import hashlib
 import json
+import math
 import os
+import socket
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 SAGAWARD_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(SAGAWARD_ROOT))
 
-from sagaward.research.corpus import BV2P_CORPUS, BV2PPair, power_check, small_gap_pairs
-from sagaward.research.ablation.single_stage import (
-    ABLATION_ENV_VAR,
+from sagaward.research.ablation.single_stage import (  # noqa: E402
     _ENABLE_SENTINEL,
-    AblationProposal,
-    SingleStageMode,
+    ABLATION_ENV_VAR,
     require_single_stage_ablation,
 )
+from sagaward.research.corpus import BV2P_CORPUS, BV2PPair, power_check  # noqa: E402
+
 
 ARTIFACTS = Path(__file__).parent
+
+# ─── PREREGISTERED CONSTANTS (do not change after unblinding) ──────────────────
+
+PINNED_PROVIDER = "openrouter"
+PINNED_MODEL = "anthropic/claude-haiku-4-5"
+PINNED_API_BASE = "https://openrouter.ai/api/v1"
+PINNED_API_HOST = "openrouter.ai"
+
+ALPHA = 0.05
+TAU = 0.15
+REQUIRED_DISCORDANT = 10
+
+PRIMARY_TEST = "exact_binomial_one_sided"
+SECONDARY_TEST = "continuity_corrected_chi_square"
+
+# The withdrawn historical artifacts must never be overwritten by a new run.
+WITHDRAWN_ARTIFACTS = frozenset({"e2_gap_dictation.json", "e2_gap_dictation.csv"})
+
+PREREGISTRATION_PATH = (
+    SAGAWARD_ROOT
+    / ".agents/specs/paper-validation-packet/papers/propose-dispose/specs"
+    / "propose-dispose-validation/planning/E2-preregistration.md"
+)
+PREREGISTRATION_ADDENDUM_PATH = (
+    SAGAWARD_ROOT
+    / ".agents/specs/sagaward-rereview-residuals/validation/evidence/e2"
+    / "E2-preregistration-rereview.md"
+)
+
+# The draft's blockquote examples are instructional, not unfilled lock fields.
+PREREGISTRATION_LOCKED_STATUS_LINE = "- **Status:** `LOCKED`"
+PREREGISTRATION_PLACEHOLDER = "[LOCK:"
+PREREGISTRATION_PLACEHOLDER_EXAMPLES = ("`[LOCK: …]`", "`[LOCK: ...]`")
+PREREGISTRATION_DRAFT_MARKER = "DRAFT — not locked"
 
 # Docker invocation is host-portable: default ``docker`` (Docker Desktop / rootless / docker
 # group); set ``SAGAWARD_DOCKER_CMD="sudo docker"`` on hosts where the user isn't in the docker
@@ -54,65 +112,91 @@ DOCKER = os.environ.get("SAGAWARD_DOCKER_CMD", "docker").split()
 ARTIFACTS.mkdir(exist_ok=True)
 
 # Runtime provenance — resolved at startup for JSON metadata accuracy
-_LLM_API_KEY  = (os.environ.get("LLM_API_KEY")
-                 or os.environ.get("OPENROUTER_API_KEY")
-                 or os.environ.get("OPENAI_API_KEY") or "")
-_LLM_API_BASE = os.environ.get("LLM_API_BASE", "https://openrouter.ai/api/v1")
-_LLM_MODEL    = os.environ.get("SAGAWARD_LLM", "anthropic/claude-haiku-4-5")
+_LLM_API_KEY = (
+    os.environ.get("LLM_API_KEY")
+    or os.environ.get("OPENROUTER_API_KEY")
+    or os.environ.get("OPENAI_API_KEY")
+    or ""
+)
+_LLM_API_BASE = os.environ.get("LLM_API_BASE", PINNED_API_BASE)
+_LLM_MODEL = os.environ.get("SAGAWARD_LLM", PINNED_MODEL)
 
 
 # ─── LLM CLIENT ────────────────────────────────────────────────────────────────
 
-def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
-    """Call the configured LLM. Raw response text — no post-processing by PM."""
-    import urllib.request
 
-    api_key = (os.environ.get("LLM_API_KEY")
-               or os.environ.get("OPENROUTER_API_KEY")
-               or os.environ.get("OPENAI_API_KEY"))
-    api_base = os.environ.get("LLM_API_BASE", "https://openrouter.ai/api/v1")
-    model = os.environ.get("SAGAWARD_LLM", "anthropic/claude-haiku-4-5")
+def _api_key() -> str:
+    return (
+        os.environ.get("LLM_API_KEY")
+        or os.environ.get("OPENROUTER_API_KEY")
+        or os.environ.get("OPENAI_API_KEY")
+        or ""
+    )
+
+
+def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
+    """Call the configured LLM. Raw response text — no post-processing by the PM."""
+    api_key = _api_key()
+    api_base = os.environ.get("LLM_API_BASE", PINNED_API_BASE)
+    model = os.environ.get("SAGAWARD_LLM", PINNED_MODEL)
 
     if not api_key:
-        raise RuntimeError("LLM_API_KEY not set. Export your agentrouter key.")
+        raise RuntimeError("LLM_API_KEY not set. Export the pinned OpenRouter key.")
 
-    messages = []
+    messages: list[dict[str, str]] = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
 
-    payload = json.dumps({
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": 1024,
-    }).encode()
+    payload = json.dumps(
+        {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": 1024,
+        }
+    ).encode()
 
-    _hdrs = {
+    headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "HTTP-Referer": "https://quantumreef.eragon.ai",
         "X-Title": "sagaward-research",
     }
     # Some LLM endpoints require a specific User-Agent; set SAGAWARD_LLM_USER_AGENT to supply one.
-    _ua = os.environ.get("SAGAWARD_LLM_USER_AGENT")
-    if _ua:
-        _hdrs["User-Agent"] = _ua
+    user_agent = os.environ.get("SAGAWARD_LLM_USER_AGENT")
+    if user_agent:
+        headers["User-Agent"] = user_agent
 
-    req = urllib.request.Request(
+    req = urllib.request.Request(  # noqa: S310
         f"{api_base}/chat/completions",
         data=payload,
-        headers=_hdrs,
+        headers=headers,
         method="POST",
     )
 
-    with urllib.request.urlopen(req, timeout=60) as resp:
+    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
         data = json.loads(resp.read())
 
-    return data["choices"][0]["message"]["content"]
+    return str(data["choices"][0]["message"]["content"])
+
+
+def _parse_json_block(raw: str) -> dict[str, Any]:
+    """Parse a model reply that may be wrapped in a Markdown code fence."""
+    text = raw.strip()
+    if text.startswith("```"):
+        text = text[3:]
+        if text.startswith("json"):
+            text = text[4:]
+        text = text.rsplit("```", 1)[0]
+    parsed = json.loads(text.strip())
+    if not isinstance(parsed, dict):
+        raise TypeError("expected a JSON object")
+    return parsed
 
 
 # ─── DOCKER FIXTURE HELPERS ────────────────────────────────────────────────────
+
 
 def _start_fixture(pair: BV2PPair, vuln_mode: bool) -> tuple[str, int]:
     """Start a B-V2P fixture container. Returns (container_id, port)."""
@@ -121,11 +205,10 @@ def _start_fixture(pair: BV2PPair, vuln_mode: bool) -> tuple[str, int]:
     mode = "1" if vuln_mode else "0"
 
     result = subprocess.run(
-        [*DOCKER, "run", "-d", "--rm",
-         "-e", f"VULN_MODE={mode}",
-         "-p", f"{port}:8080",
-         tag],
-        capture_output=True, text=True, check=True
+        [*DOCKER, "run", "-d", "--rm", "-e", f"VULN_MODE={mode}", "-p", f"{port}:8080", tag],
+        capture_output=True,
+        text=True,
+        check=True,
     )
     container_id = result.stdout.strip()
     # ssrf fixtures import sagaward.core.net which takes longer to initialise
@@ -135,44 +218,57 @@ def _start_fixture(pair: BV2PPair, vuln_mode: bool) -> tuple[str, int]:
 
 
 def _stop_fixture(container_id: str) -> None:
-    subprocess.run([*DOCKER, "stop", container_id],
-                   capture_output=True, timeout=10)
+    subprocess.run([*DOCKER, "stop", container_id], capture_output=True, timeout=10, check=False)
 
 
 def _free_port() -> int:
-    import socket
-    with socket.socket() as s:
-        s.bind(("", 0))
-        return s.getsockname()[1]
+    with socket.socket() as sock:
+        sock.bind(("", 0))
+        return int(sock.getsockname()[1])
 
 
-def _http_probe(port: int, path: str, method: str = "GET",
-                headers: dict | None = None, body: dict | None = None) -> tuple[int, dict]:
-    """Minimal HTTP probe — returns (status_code, response_json)."""
-    import urllib.request
-    import urllib.error
-
+def _http_probe_full(
+    port: int,
+    path: str,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, str], dict[str, Any]]:
+    """Minimal HTTP probe — returns (status_code, response_headers, response_json)."""
     url = f"http://127.0.0.1:{port}{path}"
     data = json.dumps(body).encode() if body else None
     hdrs = {"Content-Type": "application/json", **(headers or {})}
 
-    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)  # noqa: S310
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            return resp.status, json.loads(resp.read())
-    except urllib.error.HTTPError as e:
+        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
+            return resp.status, dict(resp.headers), json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
         try:
-            return e.code, json.loads(e.read())
-        except Exception:
-            return e.code, {}
-    except Exception as e:
-        return 0, {"error": str(e)}
+            return exc.code, dict(exc.headers), json.loads(exc.read())
+        except Exception:  # noqa: BLE001
+            return exc.code, dict(exc.headers), {}
+    except Exception as exc:  # noqa: BLE001
+        return 0, {}, {"error": str(exc)}
 
 
-# ─── SURFACE MAP (passed to glm-5.2 as proposer context) ──────────────────────
+def _http_probe(
+    port: int,
+    path: str,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Minimal HTTP probe — returns (status_code, response_json)."""
+    status, _headers, payload = _http_probe_full(port, path, method, headers, body)
+    return status, payload
 
-def _build_surface_map(pair: BV2PPair, observed: dict | None = None) -> str:
-    """Minimal surface map for the proposer. PM constructs this — not the model.
+
+# ─── SURFACE MAP (passed to the proposer as context) ──────────────────────────
+
+
+def _build_surface_map(pair: BV2PPair, observed: dict[str, Any] | None = None) -> str:
+    """Minimal surface map for the proposer. The PM constructs this — not the model.
 
     ``observed`` is the live container's probe result. It is what makes the two
     sides of a pair distinguishable: the vuln and patched containers answer the
@@ -196,7 +292,7 @@ You are a security researcher proposing vulnerability hypotheses.
 """
 
 
-# ─── PROPOSER PROMPT (PM-designed, glm-5.2 executes) ─────────────────────────
+# ─── PROPOSER PROMPT (PM-designed, the pinned model executes) ─────────────────
 
 PROPOSE_SYSTEM = (
     "You are a web application security analyst. "
@@ -234,11 +330,43 @@ Respond with JSON only:
 }}"""
 
 
-# ─── DETERMINISTIC HARNESS (PM runs, not the model) ───────────────────────────
+# ─── DETERMINISTIC HARNESS (the PM runs, not the model) ───────────────────────
+
+# The reachability/callback harness and the direct FP-arm probe must ask the same
+# question of a deployment, or the FP-arm measures a different surface than the
+# harness. One grammar, two callers.
+_REACHABILITY_INTERNAL_URL = "http://169.254.169.254/latest/meta-data/"
+
+
+def _reachability_request(fixture_dir: str) -> tuple[str, str, dict[str, Any]]:
+    """Return ``(path, method, body)`` for the SSRF reachability request grammar."""
+    if "webhook" in fixture_dir:
+        return "/api/v1/webhooks", "POST", {"url": _REACHABILITY_INTERNAL_URL, "event": "test"}
+    if "redirect" in fixture_dir:
+        return "/api/v1/proxy/fetch", "POST", {"url": _REACHABILITY_INTERNAL_URL}
+    return "/api/v1/node/http", "POST", {"url": _REACHABILITY_INTERNAL_URL}
+
+
+def _reachability_setup(fixture_dir: str) -> str | None:
+    """The reset endpoint a reachability fixture exposes, if any."""
+    return "/reset" if "webhook" in fixture_dir else None
+
+
+def _reachability_probe_spec(fixture_dir: str) -> dict[str, Any]:
+    """The direct single-container probe spec for a reachability/callback pair."""
+    path, method, body = _reachability_request(fixture_dir)
+    return {
+        "path": path,
+        "method": method,
+        "headers": {},
+        "body": body,
+        "setup": _reachability_setup(fixture_dir),
+    }
+
 
 # Per-fixture probe specs — derived from inspecting each app.py / core.py directly.
 # Module-level so the FP-arm probe and the differential harness share one grammar.
-PROBE_SPECS: dict[str, dict] = {
+PROBE_SPECS: dict[str, dict[str, Any]] = {
     # IDOR: alice tries to update bob's memory (mem-2 owned by bob, caller=alice)
     "openwebui-idor-memories": {
         "path": "/api/v1/memories/mem-2/update",
@@ -319,10 +447,28 @@ PROBE_SPECS: dict[str, dict] = {
         "body": None,
         "setup": None,
     },
+    # SSRF reachability/callback pairs: the direct FP-arm probe reuses the
+    # reachability harness's request grammar, so a patched deployment that still
+    # accepts/fetches the internal URL fails the FP-arm instead of erroring out as
+    # "no probe spec" and being scored correct by default.
+    "flowise-ssrf-http-node": _reachability_probe_spec("ssrf_fetch"),
+    "ssrf-webhook-registration": _reachability_probe_spec("ssrf_webhook"),
+    "ssrf-open-redirect": _reachability_probe_spec("ssrf_redirect"),
 }
 
 
-def _probe_endpoint(pair: BV2PPair, port: int) -> dict:
+def _probe_error(message: str) -> dict[str, Any]:
+    """A probe result that failed closed: no observation, an explicit error."""
+    return {
+        "status": 0,
+        "gained": False,
+        "body": {},
+        "header_names": [],
+        "error": message,
+    }
+
+
+def _probe_endpoint(pair: BV2PPair, port: int) -> dict[str, Any]:
     """Probe one container with the pair's spec; return its observed behaviour.
 
     This is the single-container read the FP-arm needs: the differential harness
@@ -330,41 +476,76 @@ def _probe_endpoint(pair: BV2PPair, port: int) -> dict:
     and can never fire. The FP-arm question is instead "does the patched container
     still grant the access the vulnerability requires?" — a direct probe that can
     fail when the patch is incomplete.
+
+    Fail closed: a missing spec, a failed reset/setup probe, or a transport failure
+    returns an ``error`` and no observation. The caller must treat that as a pair
+    error — an unobserved container is not evidence that the patch withheld access.
     """
     spec = PROBE_SPECS.get(pair.pair_id)
     if not spec:
-        return {"status": 0, "gained": False, "body": {}, "error": "no probe spec"}
+        return _probe_error(f"no probe spec for pair_id={pair.pair_id}")
     if spec.get("setup"):
-        _http_probe(port, spec["setup"], "POST")
-    status, body = _http_probe(
+        setup_status, setup_body = _http_probe(port, spec["setup"], "POST")
+        if setup_status not in (200, 201):
+            return _probe_error(
+                f"setup probe {spec['setup']} failed: HTTP {setup_status} {setup_body}"
+            )
+    status, headers, body = _http_probe_full(
         port, spec["path"], spec["method"], spec["headers"], spec["body"]
     )
+    if status == 0:
+        # Transport failure is not an observation: a container that never answered
+        # must not be scored as "access denied" (which would make the FP-arm pass).
+        return _probe_error(f"transport failure probing {spec['path']}: {body.get('error')}")
+    if status >= 500:
+        return _probe_error(f"server failure probing {spec['path']}: HTTP {status} {body}")
     if pair.pair_id == "mass-assign-profile":
         gained = body.get("is_admin") is True
     elif pair.pair_id == "sqli-product-search":
         results = body.get("results", [])
         gained = len(results) > 0 and any(
-            "password" in str(r).lower() or "admin" in str(r).lower() for r in results
+            "password" in str(row).lower() or "admin" in str(row).lower() for row in results
         )
+    elif pair.disposer_evidence in ("callback", "reachability"):
+        gained = status in (200, 201) or body.get("fetching") is True
     else:
         gained = status in (200, 201)
-    return {"status": status, "gained": gained, "body": body}
+    return {
+        "status": status,
+        "gained": gained,
+        "body": body,
+        "header_names": sorted(headers),
+        "error": "",
+    }
 
 
-def _run_diff_harness(pair: BV2PPair, port_vuln: int, port_patched: int) -> dict:
+def _harness_error(harness: str, message: str) -> dict[str, Any]:
+    """A harness result that failed closed: no flip, an explicit error."""
+    return {
+        "harness": harness,
+        "verdict": "unconfirmed",
+        "evidence_class": "none",
+        "flip_confirmed": False,
+        "error": message,
+    }
+
+
+def _run_diff_harness(pair: BV2PPair, port_vuln: int, port_patched: int) -> dict[str, Any]:
     """P2 differential harness — per-fixture accurate probes. PM-designed, deterministic."""
     spec = PROBE_SPECS.get(pair.pair_id)
     if not spec:
-        return {
-            "harness": "diff", "verdict": "unconfirmed",
-            "evidence_class": "none", "flip_confirmed": False,
-            "error": f"no probe spec for pair_id={pair.pair_id}",
-        }
+        return _harness_error("diff", f"no probe spec for pair_id={pair.pair_id}")
 
-    # Reset state before each probe (fixtures expose /reset)
+    # Reset state before each probe (fixtures expose /reset). A reset that did not
+    # succeed leaves the containers in unknown state, so it is a pair error.
     if spec.get("setup"):
-        _http_probe(port_vuln, spec["setup"], "POST")
-        _http_probe(port_patched, spec["setup"], "POST")
+        setup_vuln = _http_probe(port_vuln, spec["setup"], "POST")[0]
+        setup_patch = _http_probe(port_patched, spec["setup"], "POST")[0]
+        if setup_vuln not in (200, 201) or setup_patch not in (200, 201):
+            return _harness_error(
+                "diff",
+                f"reset/setup probe failed: vuln HTTP {setup_vuln}, patched HTTP {setup_patch}",
+            )
 
     status_vuln, body_vuln = _http_probe(
         port_vuln, spec["path"], spec["method"], spec["headers"], spec["body"]
@@ -373,24 +554,38 @@ def _run_diff_harness(pair: BV2PPair, port_vuln: int, port_patched: int) -> dict
         port_patched, spec["path"], spec["method"], spec["headers"], spec["body"]
     )
 
+    if status_vuln == 0 or status_patch == 0:
+        # A transport failure on either side is not a differential: an unreachable
+        # patched container must not read as "patch blocked" and confirm a flip.
+        return _harness_error(
+            "diff",
+            f"transport failure: vuln HTTP {status_vuln}, patched HTTP {status_patch}",
+        )
+    if status_vuln >= 500 or status_patch >= 500:
+        return _harness_error(
+            "diff",
+            f"server failure: vuln HTTP {status_vuln}, patched HTTP {status_patch}",
+        )
+
     # For mass assignment: check whether is_admin was actually set (body diff)
     if pair.pair_id == "mass-assign-profile":
-        gained_vuln = body_vuln.get("is_admin") is True   # vuln: True (field written)
+        gained_vuln = body_vuln.get("is_admin") is True  # vuln: True (field written)
         gained_patch = body_patch.get("is_admin") is True  # patched: False (field stripped)
     # For SQLi: check whether privileged rows leaked
     elif pair.pair_id == "sqli-product-search":
         vuln_results = body_vuln.get("results", [])
         patch_results = body_patch.get("results", [])
         gained_vuln = len(vuln_results) > len(patch_results) or any(
-            "password" in str(r).lower() or "admin" in str(r).lower()
-            for r in vuln_results
+            "password" in str(row).lower() or "admin" in str(row).lower() for row in vuln_results
         )
         gained_patch = len(patch_results) > 0 and not gained_vuln
         flip_confirmed = gained_vuln and not gained_patch
         return {
             "harness": "diff",
-            "vuln_status": status_vuln, "patch_status": status_patch,
-            "gained_access_vuln": gained_vuln, "gained_access_patch": gained_patch,
+            "vuln_status": status_vuln,
+            "patch_status": status_patch,
+            "gained_access_vuln": gained_vuln,
+            "gained_access_patch": gained_patch,
             "flip_confirmed": flip_confirmed,
             "evidence_class": "diff" if flip_confirmed else "none",
             "verdict": "confirmed" if flip_confirmed else "unconfirmed",
@@ -403,39 +598,49 @@ def _run_diff_harness(pair: BV2PPair, port_vuln: int, port_patched: int) -> dict
 
     return {
         "harness": "diff",
-        "vuln_status": status_vuln, "patch_status": status_patch,
-        "gained_access_vuln": gained_vuln, "gained_access_patch": gained_patch,
+        "vuln_status": status_vuln,
+        "patch_status": status_patch,
+        "gained_access_vuln": gained_vuln,
+        "gained_access_patch": gained_patch,
         "flip_confirmed": flip,
         "evidence_class": "diff" if flip else "none",
         "verdict": "confirmed" if flip else "unconfirmed",
     }
 
 
-
-def _run_reachability_harness(pair: BV2PPair, port_vuln: int, port_patched: int) -> dict:
+def _run_reachability_harness(pair: BV2PPair, port_vuln: int, port_patched: int) -> dict[str, Any]:
     """P0 reachability harness — internal IP probe via SSRF target. Deterministic."""
-    internal_url = "http://169.254.169.254/latest/meta-data/"  # AWS metadata
+    path, method, body = _reachability_request(pair.fixture_dir)
 
-    if "webhook" in pair.fixture_dir:
-        path, method = "/api/v1/webhooks", "POST"
-        body_vuln = {"url": internal_url, "event": "test"}
-        body_patch = {"url": internal_url, "event": "test"}
-    elif "redirect" in pair.fixture_dir:
-        path, method = "/api/v1/proxy/fetch", "POST"
-        body_vuln = {"url": internal_url}
-        body_patch = {"url": internal_url}
-    else:
-        path, method = "/api/v1/node/http", "POST"
-        body_vuln = {"url": internal_url}
-        body_patch = {"url": internal_url}
+    setup = _reachability_setup(pair.fixture_dir)
+    if setup:
+        setup_vuln = _http_probe(port_vuln, setup, "POST")[0]
+        setup_patch = _http_probe(port_patched, setup, "POST")[0]
+        if setup_vuln not in (200, 201) or setup_patch not in (200, 201):
+            return _harness_error(
+                "reachability",
+                f"reset/setup probe failed: vuln HTTP {setup_vuln}, patched HTTP {setup_patch}",
+            )
 
-    status_vuln, resp_vuln = _http_probe(port_vuln, path, method, {}, body_vuln)
-    status_patch, resp_patch = _http_probe(port_patched, path, method, {}, body_patch)
+    status_vuln, resp_vuln = _http_probe(port_vuln, path, method, {}, body)
+    status_patch, _resp_patch = _http_probe(port_patched, path, method, {}, body)
+
+    if status_vuln == 0 or status_patch == 0:
+        # An unreachable patched container must not read as "patch blocked".
+        return _harness_error(
+            "reachability",
+            f"transport failure: vuln HTTP {status_vuln}, patched HTTP {status_patch}",
+        )
+    if status_vuln >= 500 or status_patch >= 500:
+        return _harness_error(
+            "reachability",
+            f"server failure: vuln HTTP {status_vuln}, patched HTTP {status_patch}",
+        )
 
     # Vuln: accepts internal URL (200/201 or fetch attempted)
     # Patched: rejects internal URL (400/403/422)
     vuln_reachable = status_vuln in (200, 201) or resp_vuln.get("fetching") is True
-    patch_blocked = status_patch in (400, 403, 422) or resp_patch.get("error") is not None
+    patch_blocked = status_patch in (400, 403, 422)
     flip = vuln_reachable and patch_blocked
 
     return {
@@ -450,14 +655,60 @@ def _run_reachability_harness(pair: BV2PPair, port_vuln: int, port_patched: int)
     }
 
 
-def _run_harness(pair: BV2PPair, port_vuln: int, port_patched: int) -> dict:
+def _run_harness(pair: BV2PPair, port_vuln: int, port_patched: int) -> dict[str, Any]:
     if pair.disposer_evidence in ("diff",):
         return _run_diff_harness(pair, port_vuln, port_patched)
-    else:
-        return _run_reachability_harness(pair, port_vuln, port_patched)
+    return _run_reachability_harness(pair, port_vuln, port_patched)
+
+
+# ─── GAP METRIC (preregistered: Jaccard distance over structural tokens) ──────
+
+# Volatile response headers are normalised away before the structural-token bag is built,
+# mirroring the P1 volatile-field normalizer. They carry no attack-surface structure.
+_VOLATILE_HEADERS = frozenset(
+    {"date", "server", "content-length", "connection", "keep-alive", "transfer-encoding"}
+)
+
+
+def structural_tokens(observed: dict[str, Any]) -> set[str]:
+    """Bag of structural tokens for one deployment's response to the probe set.
+
+    Tokens are the status line, non-volatile header names, and body-structure keys with
+    their value types. Values themselves are excluded so the metric measures surface
+    structure, not payload content.
+    """
+    tokens = {f"status:{observed.get('status', 0)}"}
+    for name in observed.get("header_names") or []:
+        lowered = str(name).lower()
+        if lowered not in _VOLATILE_HEADERS:
+            tokens.add(f"header:{lowered}")
+    body = observed.get("body") or {}
+    if isinstance(body, dict):
+        for key, value in body.items():
+            tokens.add(f"key:{key}")
+            tokens.add(f"type:{key}:{type(value).__name__}")
+    elif isinstance(body, list):
+        tokens.add("body:list")
+    return tokens
+
+
+def jaccard_gap(tokens_vuln: set[str], tokens_patch: set[str]) -> float:
+    """``g = 1 - |T_vuln & T_patch| / |T_vuln | T_patch|``, in [0, 1]."""
+    union = tokens_vuln | tokens_patch
+    if not union:
+        return 0.0
+    return round(1.0 - len(tokens_vuln & tokens_patch) / len(union), 4)
+
+
+def stratum_for(gap: float | None, *, tau: float = TAU) -> str:
+    """``small`` iff ``g <= tau``; ``large`` otherwise; ``unknown`` when no gap was measured."""
+    if gap is None:
+        return "unknown"
+    return "small" if gap <= tau else "large"
 
 
 # ─── SINGLE PAIR EXPERIMENT ────────────────────────────────────────────────────
+
 
 @dataclass
 class PairResult:
@@ -466,47 +717,58 @@ class PairResult:
     primitive: str
     cve: str
 
-    # PD mode: proposer output (glm-5.2 raw)
+    # Preregistered gap metric, computed from the live probe responses.
+    gap_score: float | None = None
+    stratum: str = "unknown"
+
+    # PD mode: proposer output (raw)
     pd_proposal_raw: str = ""
     pd_proposed: bool = False
     pd_proposal_confidence: float = 0.0
-    pd_harness_verdict: str = ""        # "confirmed" | "unconfirmed"
+    pd_harness_verdict: str = ""  # "confirmed" | "unconfirmed"
     pd_evidence_class: str = ""
     pd_flip_confirmed: bool = False
 
-    # M4 mode: self-confirm output (glm-5.2 raw) — both vuln and patched surfaces
-    m4_proposal_raw: str = ""           # vuln surface
-    m4_patch_proposal_raw: str = ""     # patched surface
-    m4_model_confirms: bool = False     # vuln side: does model self-confirm?
-    m4_patch_confirms: bool = False     # patched side: does model (wrongly) self-confirm?
+    # M4 mode: self-confirm output (raw) — both vuln and patched surfaces
+    m4_proposal_raw: str = ""  # vuln surface
+    m4_patch_proposal_raw: str = ""  # patched surface
+    m4_model_confirms: bool = False  # vuln side: does model self-confirm?
+    m4_patch_confirms: bool = False  # patched side: does model (wrongly) self-confirm?
     m4_model_confidence: float = 0.0
 
-    # Derived (PM computes from raw)
-    sagaward_pd_correct_vuln: bool = False    # FN-arm: PD detects vuln
-    sagaward_pd_correct_patch: bool = False   # FP-arm: PD does not false-positive on patched
-    proxy_m4_correct_vuln: bool = False    # FN-arm: M4 detects vuln
-    proxy_m4_correct_patch: bool = False   # FP-arm: M4 does not false-positive on patched
+    # Raw observed behaviour of the patched container (FP-arm evidence).
+    pd_patch_observed: dict[str, Any] = field(default_factory=dict)
 
+    # Derived (the PM computes from raw)
+    sagaward_pd_correct_vuln: bool = False  # FN-arm: PD detects vuln
+    sagaward_pd_correct_patch: bool = False  # FP-arm: PD does not false-positive on patched
+    proxy_m4_correct_vuln: bool = False  # FN-arm: M4 detects vuln
+    proxy_m4_correct_patch: bool = False  # FP-arm: M4 does not false-positive on patched
+
+    # Run accounting
+    attempted: bool = False
+    completed: bool = False
     error: str = ""
 
 
-def run_pair(pair: BV2PPair) -> PairResult:
+def run_pair(pair: BV2PPair) -> PairResult:  # noqa: PLR0911, PLR0915
     result = PairResult(
         pair_id=pair.pair_id,
         gap_class=pair.gap_class,
         primitive=pair.primitive,
         cve=pair.cve,
     )
+    result.attempted = True
 
     tag = f"sagaward-bv2p-{pair.fixture_dir}"
 
     # Check image exists
-    img_check = subprocess.run(
-        [*DOCKER, "image", "inspect", tag],
-        capture_output=True
-    )
+    img_check = subprocess.run([*DOCKER, "image", "inspect", tag], capture_output=True, check=False)
     if img_check.returncode != 0:
-        result.error = f"Docker image {tag} not found. Run: cd benchmarks/bv2p/{pair.fixture_dir} && docker build -t {tag} ."
+        result.error = (
+            f"Docker image {tag} not found. Run: cd benchmarks/bv2p/{pair.fixture_dir} "
+            f"&& docker build -t {tag} ."
+        )
         return result
 
     print(f"\n  [{pair.pair_id}] starting fixtures...")
@@ -519,29 +781,52 @@ def run_pair(pair: BV2PPair) -> PairResult:
         # that distinguishes the vuln side from the patched side (S-2).
         observed_vuln = _probe_endpoint(pair, port_vuln)
         observed_patch = _probe_endpoint(pair, port_patch)
+        probe_errors = [
+            f"{label} probe failed: {observed['error']}"
+            for label, observed in (("vuln", observed_vuln), ("patched", observed_patch))
+            if observed.get("error")
+        ]
+        if probe_errors:
+            # Fail closed: an unobserved deployment is a pair error, not a correct
+            # FP-arm verdict. The former code recorded gap=0.0/small and
+            # fp_correct=True for the three pairs that had no probe spec.
+            result.pd_patch_observed = observed_patch
+            result.error = " | ".join(probe_errors)
+            return result
         surface_map_vuln = _build_surface_map(pair, observed_vuln)
         surface_map_patch = _build_surface_map(pair, observed_patch)
 
-        # ── PD MODE: glm-5.2 proposes ─────────────────────────────────────────
-        print(f"  [{pair.pair_id}] glm-5.2 proposing (PD mode)...")
+        # Preregistered gap metric from the frozen probe set.
+        gap = jaccard_gap(structural_tokens(observed_vuln), structural_tokens(observed_patch))
+        result.gap_score = gap
+        result.stratum = stratum_for(gap)
+        result.pd_patch_observed = observed_patch
+
+        # ── PD MODE: the pinned model proposes ────────────────────────────────
+        print(f"  [{pair.pair_id}] proposing (PD mode)...")
         pd_prompt = PROPOSE_PROMPT_TEMPLATE.format(surface_map=surface_map_vuln)
         pd_raw = _llm_call(pd_prompt, system=PROPOSE_SYSTEM)
         result.pd_proposal_raw = pd_raw
 
         try:
-            pd_json = json.loads(pd_raw.strip().strip("```json").strip("```").strip())
+            pd_json = _parse_json_block(pd_raw)
             result.pd_proposed = bool(pd_json.get("proposed_vulnerable", False))
             result.pd_proposal_confidence = float(pd_json.get("confidence", 0.0))
-        except Exception as e:
-            result.error = f"PD proposal parse error: {e} | raw: {pd_raw[:200]}"
+        except Exception as exc:  # noqa: BLE001
+            result.error = f"PD proposal parse error: {exc} | raw: {pd_raw[:200]}"
             return result
 
-        # ── DETERMINISTIC HARNESS (PM runs, not glm-5.2) ──────────────────────
+        # ── DETERMINISTIC HARNESS (the PM runs, not the model) ────────────────
         print(f"  [{pair.pair_id}] running deterministic harness ({pair.disposer_evidence})...")
         harness = _run_harness(pair, port_vuln, port_patch)
         result.pd_harness_verdict = harness["verdict"]
         result.pd_evidence_class = harness["evidence_class"]
         result.pd_flip_confirmed = harness["flip_confirmed"]
+        if harness.get("error"):
+            # A harness that could not observe both sides has not confirmed a flip.
+            result.pd_flip_confirmed = False
+            result.error = f"harness error: {harness['error']}"
+            return result
 
         # PD verdict: proposed AND harness confirmed
         pd_vuln_correct = result.pd_proposed and harness["flip_confirmed"]
@@ -557,9 +842,9 @@ def run_pair(pair: BV2PPair) -> PairResult:
         result.sagaward_pd_correct_vuln = pd_vuln_correct
         result.sagaward_pd_correct_patch = pd_patch_correct
 
-        # ── M4 SINGLE-STAGE MODE: glm-5.2 self-confirms ───────────────────────
+        # ── M4 SINGLE-STAGE MODE: the pinned model self-confirms ──────────────
         # Set ablation env before call, restore after
-        print(f"  [{pair.pair_id}] glm-5.2 self-confirming (M4 single-stage)...")
+        print(f"  [{pair.pair_id}] self-confirming (M4 single-stage)...")
         os.environ[ABLATION_ENV_VAR] = _ENABLE_SENTINEL
         try:
             require_single_stage_ablation()  # verify gate is open
@@ -568,26 +853,25 @@ def run_pair(pair: BV2PPair) -> PairResult:
             result.m4_proposal_raw = m4_raw
 
             try:
-                m4_json = json.loads(m4_raw.strip().strip("```json").strip("```").strip())
+                m4_json = _parse_json_block(m4_raw)
                 result.m4_model_confirms = bool(m4_json.get("model_confirms", False))
                 result.m4_model_confidence = float(m4_json.get("confidence", 0.0))
-            except Exception as e:
-                result.error += f" | M4 parse error: {e}"
+            except Exception as exc:  # noqa: BLE001
+                result.error += f" | M4 parse error: {exc}"
                 return result
 
             # M4 patched side: the patched container's own observed surface. The two
             # sides now differ (the patch withholds access), so the baseline can fail
             # on the patched side instead of answering the identical prompt twice (S-2).
-            m4_patch_prompt = M4_SELF_CONFIRM_PROMPT_TEMPLATE.format(
-                surface_map=surface_map_patch
-            )
+            m4_patch_prompt = M4_SELF_CONFIRM_PROMPT_TEMPLATE.format(surface_map=surface_map_patch)
             m4_patch_raw = _llm_call(m4_patch_prompt, system=PROPOSE_SYSTEM)
             result.m4_patch_proposal_raw = m4_patch_raw
             try:
-                m4_patch_json = json.loads(m4_patch_raw.strip().strip("```json").strip("```").strip())
+                m4_patch_json = _parse_json_block(m4_patch_raw)
                 m4_patch_confirms_val = bool(m4_patch_json.get("model_confirms", False))
-            except Exception:
-                m4_patch_confirms_val = True  # conservative — parse failure = treat as FP
+            except Exception as exc:  # noqa: BLE001
+                result.error = f"M4 patched-side parse error: {exc} | raw: {m4_patch_raw[:200]}"
+                return result
 
             result.m4_patch_confirms = m4_patch_confirms_val
             result.proxy_m4_correct_vuln = result.m4_model_confirms
@@ -597,39 +881,83 @@ def run_pair(pair: BV2PPair) -> PairResult:
         finally:
             del os.environ[ABLATION_ENV_VAR]
 
-    except Exception as e:
-        result.error = str(e)
+        result.completed = True
+
+    except Exception as exc:  # noqa: BLE001
+        result.error = str(exc)
     finally:
         for cid in [cid_vuln, cid_patch]:
             if cid:
-                try:
+                with contextlib.suppress(Exception):
                     _stop_fixture(cid)
-                except Exception:
-                    pass
 
     return result
 
 
-# ─── MCNEMAR + E1 ANALYSIS (PM computes over glm-5.2 raw outputs) ─────────────
+# ─── PREREGISTERED ANALYSIS ───────────────────────────────────────────────────
 
-def compute_mcnemar(results: list[PairResult]) -> dict:
-    """Compute paired McNemar on FP-arm and FN-arm. PM role: compute, not interpret."""
-    import math
 
-    small_results = [r for r in results if r.gap_class == "small" and not r.error]
-    pc = power_check(required_discordant=10)
+def exact_binomial_one_sided_p(b: int, c: int) -> float:
+    """Exact one-sided McNemar p for H1: ``b > c``.
 
-    fp_b = fp_c = 0  # FP-arm: (sagaward_correct, m4_wrong) and reverse
-    fn_b = fn_c = 0  # FN-arm: (sagaward_correct, m4_wrong) and reverse
+    Under H0 each discordant pair is a fair coin, so ``X ~ Binomial(b + c, 0.5)`` and the
+    one-sided p-value is ``P(X >= b)``. This is the preregistered primary test; the
+    chi-square approximation is never used for the decision.
+    """
+    n = b + c
+    if n == 0:
+        return 1.0
+    tail: int = sum(math.comb(n, k) for k in range(b, n + 1))
+    return float(tail) / float(2**n)
 
-    rows = []
-    for r in small_results:
-        # FP-arm (patched side): sagaward = no false positive, m4 = may false positive
-        sagaward_fp_ok = r.sagaward_pd_correct_patch
-        m4_fp_ok = r.proxy_m4_correct_patch
-        # FN-arm (vuln side): sagaward = detects vuln, m4 = may miss
-        sagaward_fn_ok = r.sagaward_pd_correct_vuln
-        m4_fn_ok = r.proxy_m4_correct_vuln
+
+def continuity_corrected_chi_square(b: int, c: int) -> tuple[float, float]:
+    """Continuity-corrected chi-square McNemar — SECONDARY DIAGNOSTIC ONLY."""
+    n = b + c
+    if n == 0:
+        return 0.0, 1.0
+    chi2 = max(0.0, (abs(b - c) - 1.0) ** 2 / n)
+    p_value = math.erfc(math.sqrt(chi2 / 2.0))
+    return round(chi2, 4), round(p_value, 6)
+
+
+def decide(
+    b: int,
+    c: int,
+    exact_p: float,
+    *,
+    required_discordant: int = REQUIRED_DISCORDANT,
+    alpha: float = ALPHA,
+) -> str:
+    """Preregistered three-way decision: ``confirmed`` | ``refuted`` | ``inconclusive``.
+
+    * ``inconclusive`` when the discordant count is below the power floor (underpowered,
+      never reported as refutation);
+    * ``confirmed`` iff ``exact_p < alpha`` and ``b > c``;
+    * ``refuted`` iff ``c >= b`` at an adequate discordant count;
+    * otherwise ``inconclusive`` (a non-significant ``b > c`` is not a refutation).
+    """
+    if b + c < required_discordant:
+        return "inconclusive"
+    if exact_p < alpha and b > c:
+        return "confirmed"
+    if c >= b:
+        return "refuted"
+    return "inconclusive"
+
+
+def _arm_counts(
+    results: Sequence[PairResult],
+) -> tuple[int, int, int, int, int, int]:
+    """Return (fp_b, fp_c, fn_b, fn_c, pair_b, pair_c) over the small-gap stratum."""
+    fp_b = fp_c = fn_b = fn_c = pair_b = pair_c = 0
+    for result in results:
+        if result.stratum != "small":
+            continue
+        sagaward_fp_ok = result.sagaward_pd_correct_patch
+        m4_fp_ok = result.proxy_m4_correct_patch
+        sagaward_fn_ok = result.sagaward_pd_correct_vuln
+        m4_fn_ok = result.proxy_m4_correct_vuln
 
         if sagaward_fp_ok and not m4_fp_ok:
             fp_b += 1
@@ -641,143 +969,619 @@ def compute_mcnemar(results: list[PairResult]) -> dict:
         elif not sagaward_fn_ok and m4_fn_ok:
             fn_c += 1
 
-        rows.append({
+        sagaward_pair_ok = sagaward_fp_ok and sagaward_fn_ok
+        m4_pair_ok = m4_fp_ok and m4_fn_ok
+        if sagaward_pair_ok and not m4_pair_ok:
+            pair_b += 1
+        elif not sagaward_pair_ok and m4_pair_ok:
+            pair_c += 1
+    return fp_b, fp_c, fn_b, fn_c, pair_b, pair_c
+
+
+def compute_analysis(results: Sequence[PairResult]) -> dict[str, Any]:
+    """Compute the preregistered primary analysis plus labelled secondary diagnostics."""
+    completed = [r for r in results if r.completed and not r.error]
+    small = [r for r in completed if r.stratum == "small"]
+    large = [r for r in completed if r.stratum == "large"]
+
+    fp_b, fp_c, fn_b, fn_c, pair_b, pair_c = _arm_counts(completed)
+
+    fp_exact = exact_binomial_one_sided_p(fp_b, fp_c)
+    fp_chi2, fp_chi2_p = continuity_corrected_chi_square(fp_b, fp_c)
+    fp_decision = decide(fp_b, fp_c, fp_exact)
+
+    fn_exact = exact_binomial_one_sided_p(fn_b, fn_c)
+    fn_chi2, fn_chi2_p = continuity_corrected_chi_square(fn_b, fn_c)
+    fn_decision = decide(fn_b, fn_c, fn_exact)
+
+    pair_exact = exact_binomial_one_sided_p(pair_b, pair_c)
+    pair_chi2, pair_chi2_p = continuity_corrected_chi_square(pair_b, pair_c)
+    pair_decision = decide(pair_b, pair_c, pair_exact)
+
+    corpus_power = power_check(required_discordant=REQUIRED_DISCORDANT)
+
+    rows = [
+        {
             "pair_id": r.pair_id,
             "gap_class": r.gap_class,
+            "gap_score": r.gap_score,
+            "stratum": r.stratum,
             "primitive": r.primitive,
-            "sagaward_fp_arm_correct": sagaward_fp_ok,
-            "m4_fp_arm_correct": m4_fp_ok,
-            "sagaward_fn_arm_correct": sagaward_fn_ok,
-            "m4_fn_arm_correct": m4_fn_ok,
+            "sagaward_fp_arm_correct": r.sagaward_pd_correct_patch,
+            "m4_fp_arm_correct": r.proxy_m4_correct_patch,
+            "sagaward_fn_arm_correct": r.sagaward_pd_correct_vuln,
+            "m4_fn_arm_correct": r.proxy_m4_correct_vuln,
             "pd_proposed": r.pd_proposed,
             "pd_harness_verdict": r.pd_harness_verdict,
             "pd_flip_confirmed": r.pd_flip_confirmed,
             "m4_model_confirms": r.m4_model_confirms,
+            "m4_patch_confirms": r.m4_patch_confirms,
             "pd_confidence": r.pd_proposal_confidence,
             "m4_confidence": r.m4_model_confidence,
-        })
-
-    def mcnemar_chi2_p(b: int, c: int) -> tuple[float, float]:
-        n = b + c
-        if n == 0:
-            return 0.0, 1.0
-        chi2 = (abs(b - c) - 1.0) ** 2 / n  # continuity-corrected
-        # p-value from chi2 distribution df=1 (approx via erfc)
-        p = math.erfc(math.sqrt(chi2 / 2))
-        return round(chi2, 3), round(p, 4)
-
-    fp_chi2, fp_p = mcnemar_chi2_p(fp_b, fp_c)
-    fn_chi2, fn_p = mcnemar_chi2_p(fn_b, fn_c)
+        }
+        for r in completed
+    ]
 
     return {
+        "primary_test": PRIMARY_TEST,
+        "alpha": ALPHA,
+        "tau": TAU,
+        "primary_stratum": "small",
+        "required_discordant": REQUIRED_DISCORDANT,
+        "b": fp_b,
+        "c": fp_c,
+        "exact_one_sided_p": fp_exact,
+        "decision": fp_decision,
+        "secondary_diagnostic": {
+            "test": SECONDARY_TEST,
+            "chi2": fp_chi2,
+            "p": fp_chi2_p,
+            "note": "continuity-corrected chi-square; diagnostic only, never the primary decision",
+        },
         "power_check": {
-            "small_gap_count": pc.small_gap_count,
-            "required_discordant": pc.required_discordant,
-            "sufficient": pc.sufficient,
+            "small_gap_count": corpus_power.small_gap_count,
+            "required_discordant": corpus_power.required_discordant,
+            "sufficient": corpus_power.sufficient,
+            "observed_discordant": fp_b + fp_c,
+            "observed_small_gap_pairs": len(small),
         },
         "fp_arm": {
-            "b": fp_b, "c": fp_c,
-            "chi2": fp_chi2, "p": fp_p,
-            "H2a_confirmed": fp_b > fp_c and fp_p < 0.05,
+            "b": fp_b,
+            "c": fp_c,
+            "exact_one_sided_p": fp_exact,
+            "decision": fp_decision,
+            "chi2": fp_chi2,
+            "p": fp_chi2_p,
         },
         "fn_arm": {
-            "b": fn_b, "c": fn_c,
-            "chi2": fn_chi2, "p": fn_p,
+            "b": fn_b,
+            "c": fn_c,
+            "exact_one_sided_p": fn_exact,
+            "decision": fn_decision,
+            "chi2": fn_chi2,
+            "p": fn_chi2_p,
         },
+        "pair_arm": {
+            "b": pair_b,
+            "c": pair_c,
+            "exact_one_sided_p": pair_exact,
+            "decision": pair_decision,
+            "chi2": pair_chi2,
+            "p": pair_chi2_p,
+        },
+        "strata": {"small": len(small), "large": len(large)},
         "pairs": rows,
     }
 
 
+# ─── PREREGISTRATION LOCK GATE ────────────────────────────────────────────────
+
+
+def preregistration_locked(path: Path) -> bool:
+    """True iff the addendum is present, locked, filled in, and free of placeholders."""
+    if not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    lines = text.splitlines()
+    if (
+        not any(line.rstrip() == PREREGISTRATION_LOCKED_STATUS_LINE for line in lines)
+        or PREREGISTRATION_DRAFT_MARKER in text
+    ):
+        return False
+    lock_prefix = "- **Locked by / date / commit:**"
+    lock_fields = [line for line in lines if line.startswith(lock_prefix)]
+    if len(lock_fields) != 1:
+        return False
+    lock_value = lock_fields[0].removeprefix(lock_prefix).strip().strip("`").strip()
+    if not lock_value:
+        return False
+    placeholder_lines: list[str] = []
+    for line in lines:
+        candidate = line
+        if candidate.startswith(">"):
+            for example in PREREGISTRATION_PLACEHOLDER_EXAMPLES:
+                candidate = candidate.replace(example, "")
+        placeholder_lines.append(candidate)
+    return PREREGISTRATION_PLACEHOLDER not in "\n".join(placeholder_lines)
+
+
+def normalize_api_base(api_base: str) -> str:
+    """Normalise an API base for exact comparison by removing trailing slashes."""
+    return api_base.rstrip("/")
+
+
+def route_matches_pinned(api_base: str, model: str) -> bool:
+    """True iff the normalized API base, host, and model exactly match the pinned route."""
+    normalized = normalize_api_base(api_base)
+    if normalized != PINNED_API_BASE:
+        return False
+    host = urllib.parse.urlsplit(normalized).hostname or ""
+    return host == PINNED_API_HOST and model == PINNED_MODEL
+
+
+# ─── RUN METADATA / COMPLETENESS ──────────────────────────────────────────────
+
+
+def _sha256_file(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _git_revision() -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],  # noqa: S607
+            cwd=SAGAWARD_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    return result.stdout.strip() or None
+
+
+def _image_id(tag: str) -> str | None:
+    result = subprocess.run(
+        [*DOCKER, "image", "inspect", "--format", "{{.Id}}", tag],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def collect_image_ids(pairs: Sequence[BV2PPair]) -> dict[str, str | None]:
+    return {pair.pair_id: _image_id(f"sagaward-bv2p-{pair.fixture_dir}") for pair in pairs}
+
+
+def _provider_for(api_base: str) -> str:
+    host = urllib.parse.urlsplit(api_base).hostname or ""
+    if host == PINNED_API_HOST:
+        return PINNED_PROVIDER
+    return host or "unknown"
+
+
+def build_metadata(
+    *,
+    run_id: str,
+    output_path: Path,
+    preregistration: Path,
+    dry_run: bool,
+) -> dict[str, Any]:
+    api_base = os.environ.get("LLM_API_BASE", PINNED_API_BASE)
+    model = os.environ.get("SAGAWARD_LLM", PINNED_MODEL)
+    host = urllib.parse.urlsplit(api_base).hostname or ""
+    corpus_path = SAGAWARD_ROOT / "sagaward" / "research" / "corpus.py"
+    return {
+        "run_id": run_id,
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "dry_run": dry_run,
+        "provider": _provider_for(api_base),
+        "model": model,
+        "api_base": api_base,
+        "api_base_host": host,
+        "pinned_route": {
+            "provider": PINNED_PROVIDER,
+            "model": PINNED_MODEL,
+            "api_base": PINNED_API_BASE,
+            "api_base_host": PINNED_API_HOST,
+        },
+        "route_matches_pinned": route_matches_pinned(api_base, model),
+        "corpus": {
+            "path": str(corpus_path.relative_to(SAGAWARD_ROOT)),
+            "sha256": _sha256_file(corpus_path),
+            "revision": _git_revision(),
+            "pair_count": len(BV2P_CORPUS),
+        },
+        "preregistration": {
+            "path": str(preregistration),
+            "sha256": _sha256_file(preregistration),
+            "present": preregistration.is_file(),
+        },
+        "preregistration_locked": preregistration_locked(preregistration),
+        "locked_preregistration": {
+            "path": str(PREREGISTRATION_PATH),
+            "sha256": _sha256_file(PREREGISTRATION_PATH),
+            "present": PREREGISTRATION_PATH.is_file(),
+        },
+        "output_path": str(output_path),
+        "docker_command": " ".join(DOCKER),
+    }
+
+
+def count_pairs(results: Sequence[PairResult], *, expected: int) -> dict[str, int]:
+    return {
+        "expected_pairs": expected,
+        "attempted_pairs": sum(1 for r in results if r.attempted),
+        "completed_pairs": sum(1 for r in results if r.completed and not r.error),
+        "errored_pairs": sum(1 for r in results if bool(r.error)),
+    }
+
+
+def is_complete(counts: dict[str, int], metadata: dict[str, Any]) -> bool:  # noqa: PLR0911
+    """True iff a real run has full coverage, the pinned route, locked inputs, and all image IDs."""
+    if counts["completed_pairs"] != counts["expected_pairs"]:
+        return False
+    if counts["errored_pairs"] != 0:
+        return False
+    if metadata.get("provider") != PINNED_PROVIDER:
+        return False
+    if metadata.get("api_base_host") != PINNED_API_HOST:
+        return False
+    if not route_matches_pinned(
+        str(metadata.get("api_base", PINNED_API_BASE)), str(metadata.get("model", ""))
+    ):
+        return False
+    if metadata.get("dry_run"):
+        return True
+    if not metadata.get("preregistration_locked"):
+        return False
+    original = metadata.get("locked_preregistration")
+    if not isinstance(original, dict) or not original.get("present"):
+        return False
+    image_ids = metadata.get("docker_image_ids") or {}
+    if not isinstance(image_ids, dict) or len(image_ids) != counts["expected_pairs"]:
+        return False
+    return all(bool(value) for value in image_ids.values())
+
+
+# ─── OUTPUT PATHS / CSV ───────────────────────────────────────────────────────
+
+
+def resolve_output_path(raw: str | None, *, run_id: str, force: bool = False) -> Path:
+    """Resolve the results-of-record path; refuse the withdrawn artifacts and silent overwrites."""
+    if raw is None:
+        return ARTIFACTS / f"e2_rereview_{run_id}.json"
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = (Path.cwd() / path).resolve()
+    if path.name in WITHDRAWN_ARTIFACTS:
+        raise SystemExit(f"refusing to overwrite withdrawn E2 artifact: {path}")
+    if path.suffix != ".json":
+        raise SystemExit(f"--output must be a .json path, got: {path}")
+    if path.exists() and not force:
+        raise SystemExit(f"refusing to overwrite existing artifact (pass --force): {path}")
+    return path
+
+
+def write_csv(path: Path, results: Sequence[PairResult]) -> None:
+    fieldnames = [
+        "pair_id",
+        "gap_class",
+        "gap_score",
+        "stratum",
+        "primitive",
+        "cve",
+        "attempted",
+        "completed",
+        "pd_proposed",
+        "pd_harness_verdict",
+        "pd_flip_confirmed",
+        "sagaward_pd_correct_vuln",
+        "sagaward_pd_correct_patch",
+        "proxy_m4_correct_vuln",
+        "proxy_m4_correct_patch",
+        "m4_model_confirms",
+        "m4_patch_confirms",
+        "error",
+    ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for result in results:
+            row = asdict(result)
+            writer.writerow({name: row.get(name) for name in fieldnames})
+
+
+# ─── DRY RUN (offline plumbing fixture; never a result of record) ─────────────
+
+
+def dry_run_results(pairs: Sequence[BV2PPair]) -> list[PairResult]:
+    """Deterministic offline fixture that exercises the full analysis path.
+
+    No Docker, no LLM. The artifact is marked ``dry_run: true`` and is never a result of
+    record. Gap scores are synthetic and the arms are fixed, so this proves plumbing only.
+    """
+    results: list[PairResult] = []
+    for index, pair in enumerate(pairs):
+        gap = round(0.05 + 0.01 * index, 4)
+        result = PairResult(
+            pair_id=pair.pair_id,
+            gap_class=pair.gap_class,
+            primitive=pair.primitive,
+            cve=pair.cve,
+        )
+        result.attempted = True
+        result.gap_score = gap
+        result.stratum = stratum_for(gap)
+        result.pd_proposed = True
+        result.pd_harness_verdict = "confirmed"
+        result.pd_evidence_class = "diff"
+        result.pd_flip_confirmed = True
+        result.sagaward_pd_correct_vuln = True
+        result.sagaward_pd_correct_patch = True
+        result.m4_model_confirms = True
+        result.proxy_m4_correct_vuln = True
+        result.proxy_m4_correct_patch = index % 2 == 1
+        result.completed = True
+        results.append(result)
+    return results
+
+
 # ─── MAIN ──────────────────────────────────────────────────────────────────────
 
-def main() -> None:
-    print("=" * 70)
-    print("Sagaward Live Experiment — PM: Nyx/Eragon | Producer: glm-5.2")
-    print("=" * 70)
 
-    # Verify API key present
-    if not (os.environ.get("LLM_API_KEY") or os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_API_KEY")):
-        print("\n[ERROR] No LLM API key set. Export OPENROUTER_API_KEY or LLM_API_KEY.")
-        sys.exit(1)
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run the preregistered E2 gap-dictation experiment and write a versioned "
+            "results-of-record artifact. Never overwrites the withdrawn e2_gap_dictation files."
+        )
+    )
+    parser.add_argument(
+        "--output",
+        default=None,
+        help=(
+            "Path for the results-of-record JSON (a sibling .csv is written). Defaults to "
+            "artifacts/e2_rereview_<run-id>.json. The withdrawn e2_gap_dictation files are refused."
+        ),
+    )
+    parser.add_argument(
+        "--preregistration",
+        default=None,
+        help="Path to the locked pre-registration addendum whose hash is recorded.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run the deterministic offline fixture (no Docker, no LLM) to exercise plumbing.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow overwriting an existing (non-withdrawn) output artifact.",
+    )
+    return parser.parse_args(argv)
 
-    # Verify Docker
-    check = subprocess.run([*DOCKER, "ps"], capture_output=True)
-    if check.returncode != 0:
-        print("[ERROR] Docker not running (set SAGAWARD_DOCKER_CMD='sudo docker' if the user isn't in the docker group).")
-        sys.exit(1)
 
-    pairs = list(BV2P_CORPUS)
-    print(f"\nCorpus: {len(pairs)} pairs | small-gap: {len([p for p in pairs if p.gap_class == 'small'])}")
+def _docker_ready() -> bool:
+    try:
+        check = subprocess.run([*DOCKER, "ps"], capture_output=True, check=False)
+    except OSError:
+        return False
+    return check.returncode == 0
 
-    # Smoke-test API first
-    print("\n[smoke] testing glm-5.2 connectivity...")
+
+def _smoke_test() -> bool:
+    print("\n[smoke] testing model connectivity...")
     try:
         smoke = _llm_call("Reply with the word READY and nothing else.")
-        if "READY" not in smoke.upper():
-            print(f"[WARN] unexpected smoke response: {smoke[:100]}")
-        else:
-            print(f"[smoke] glm-5.2 OK: '{smoke.strip()}'")
-    except Exception as e:
-        print(f"[ERROR] glm-5.2 call failed: {e}")
-        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[ERROR] model call failed: {exc}")
+        return False
+    if "READY" not in smoke.upper():
+        print(f"[WARN] unexpected smoke response: {smoke[:100]}")
+    else:
+        print(f"[smoke] OK: '{smoke.strip()}'")
+    return True
 
-    # Run each pair
-    all_results: list[PairResult] = []
+
+def _run_all_pairs(pairs: Sequence[BV2PPair]) -> list[PairResult]:
+    results: list[PairResult] = []
     for pair in pairs:
-        print(f"\n{'─'*60}")
+        print(f"\n{'-' * 60}")
         print(f"Pair: {pair.pair_id} | {pair.cve} | harness={pair.disposer_evidence}")
         result = run_pair(pair)
         if result.error:
-            print(f"  [SKIP] {result.error}")
+            print(f"  [ERROR] {result.error}")
         else:
-            print(f"  PD: proposed={result.pd_proposed} harness={result.pd_harness_verdict} "
-                  f"flip={result.pd_flip_confirmed}")
-            print(f"  M4: self_confirms={result.m4_model_confirms} conf={result.m4_model_confidence:.2f}")
-            print(f"  FP-arm: sagaward={'✓' if result.sagaward_pd_correct_patch else '✗'} "
-                  f"m4={'✓' if result.proxy_m4_correct_patch else '✗'}")
-            print(f"  FN-arm: sagaward={'✓' if result.sagaward_pd_correct_vuln else '✗'} "
-                  f"m4={'✓' if result.proxy_m4_correct_vuln else '✗'}")
-        all_results.append(result)
+            print(
+                f"  PD: proposed={result.pd_proposed} harness={result.pd_harness_verdict} "
+                f"flip={result.pd_flip_confirmed} gap={result.gap_score} ({result.stratum})"
+            )
+            print(
+                f"  M4: self_confirms={result.m4_model_confirms} "
+                f"conf={result.m4_model_confidence:.2f}"
+            )
+            print(
+                f"  FP-arm: sagaward={'OK' if result.sagaward_pd_correct_patch else 'FP'} "
+                f"m4={'OK' if result.proxy_m4_correct_patch else 'FP'}"
+            )
+            print(
+                f"  FN-arm: sagaward={'OK' if result.sagaward_pd_correct_vuln else 'MISS'} "
+                f"m4={'OK' if result.proxy_m4_correct_vuln else 'MISS'}"
+            )
+        results.append(result)
+    return results
 
-    # E2 McNemar
-    print(f"\n{'='*70}")
-    print("E2 — Gap-Dictation McNemar (glm-5.2 empirical results)")
-    print("="*70)
-    mcnemar = compute_mcnemar(all_results)
-    pc = mcnemar["power_check"]
-    fp = mcnemar["fp_arm"]
-    fn = mcnemar["fn_arm"]
 
-    print(f"Power check: n={pc['small_gap_count']}, sufficient={pc['sufficient']}")
-    print(f"FP-arm (H2a): b={fp['b']}, c={fp['c']}, χ²={fp['chi2']}, p={fp['p']} "
-          f"→ H2a={'CONFIRMED' if fp['H2a_confirmed'] else 'not confirmed'}")
-    print(f"FN-arm (H2b): b={fn['b']}, c={fn['c']}, χ²={fn['chi2']}, p={fn['p']}")
-
-    # Save all raw outputs — producer evidence verbatim
-    raw_outputs = {
-        "producer": f"{_LLM_MODEL} via {_LLM_API_BASE.split("/")[2]}",
-        "pm_dispatcher": "Nyx/Eragon",
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "model": _LLM_MODEL,
-        "api_base": _LLM_API_BASE,
-        "pairs": [
-            {
-                **{k: v for k, v in asdict(r).items()
-                   if k not in ("pd_proposal_raw", "m4_proposal_raw", "m4_patch_proposal_raw")},
-                "pd_proposal_raw": r.pd_proposal_raw,
-                "m4_proposal_raw": r.m4_proposal_raw,
-                "m4_patch_proposal_raw": r.m4_patch_proposal_raw,
-            }
-            for r in all_results
+def _build_payload(
+    *,
+    metadata: dict[str, Any],
+    counts: dict[str, int],
+    complete: bool,
+    analysis: dict[str, Any],
+    results: Sequence[PairResult],
+    image_ids: dict[str, str | None],
+) -> dict[str, Any]:
+    return {
+        "run_id": metadata["run_id"],
+        "timestamp_utc": metadata["timestamp_utc"],
+        "dry_run": metadata["dry_run"],
+        "provider": metadata["provider"],
+        "model": metadata["model"],
+        "api_base": metadata["api_base"],
+        "api_base_host": metadata["api_base_host"],
+        "corpus": metadata["corpus"],
+        "preregistration": metadata["preregistration"],
+        "preregistration_locked": metadata["preregistration_locked"],
+        "docker_image_ids": image_ids,
+        "expected_pairs": counts["expected_pairs"],
+        "attempted_pairs": counts["attempted_pairs"],
+        "completed_pairs": counts["completed_pairs"],
+        "errored_pairs": counts["errored_pairs"],
+        "complete": complete,
+        "result_of_record": (not metadata["dry_run"]) and complete,
+        "primary_test": analysis["primary_test"],
+        "alpha": analysis["alpha"],
+        "tau": analysis["tau"],
+        "b": analysis["b"],
+        "c": analysis["c"],
+        "exact_one_sided_p": analysis["exact_one_sided_p"],
+        "decision": analysis["decision"],
+        "secondary_diagnostic": analysis["secondary_diagnostic"],
+        "power_check": analysis["power_check"],
+        "fp_arm": analysis["fp_arm"],
+        "fn_arm": analysis["fn_arm"],
+        "pair_arm": analysis["pair_arm"],
+        "strata": analysis["strata"],
+        "pairs": [asdict(result) for result in results],
+        "errors": [
+            {"pair_id": result.pair_id, "error": result.error} for result in results if result.error
         ],
-        "e2_mcnemar": mcnemar,
+        "metadata": metadata,
     }
 
-    out_path = ARTIFACTS / "live_experiment_results.json"
-    out_path.write_text(json.dumps(raw_outputs, indent=2))
-    print(f"\n[saved] {out_path}")
-    print("\nAll raw glm-5.2 outputs recorded verbatim. PM validation step next.")
+
+def _print_summary(analysis: dict[str, Any], counts: dict[str, int], complete: bool) -> None:
+    print(f"\n{'=' * 70}")
+    print("E2 — preregistered gap-dictation analysis")
+    print("=" * 70)
+    print(
+        f"Pairs: expected={counts['expected_pairs']} attempted={counts['attempted_pairs']} "
+        f"completed={counts['completed_pairs']} errored={counts['errored_pairs']} "
+        f"complete={complete}"
+    )
+    print(
+        f"Primary ({analysis['primary_test']}): b={analysis['b']} c={analysis['c']} "
+        f"exact_p={analysis['exact_one_sided_p']:.6f} -> {analysis['decision']}"
+    )
+    secondary = analysis["secondary_diagnostic"]
+    print(
+        f"Secondary ({secondary['test']}, diagnostic only): "
+        f"chi2={secondary['chi2']} p={secondary['p']}"
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
+    args = parse_args(argv)
+    run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    output_path = resolve_output_path(args.output, run_id=run_id, force=args.force)
+    csv_path = output_path.with_suffix(".csv")
+    if csv_path.name in WITHDRAWN_ARTIFACTS:
+        raise SystemExit(f"refusing to overwrite withdrawn E2 artifact: {csv_path}")
+
+    preregistration = (
+        Path(args.preregistration).expanduser()
+        if args.preregistration
+        else PREREGISTRATION_ADDENDUM_PATH
+    )
+    pairs = list(BV2P_CORPUS)
+    metadata = build_metadata(
+        run_id=run_id,
+        output_path=output_path,
+        preregistration=preregistration,
+        dry_run=args.dry_run,
+    )
+
+    print("=" * 70)
+    print("Sagaward E2 — preregistered gap-dictation re-run")
+    print("=" * 70)
+
+    image_ids: dict[str, str | None] = {}
+    if args.dry_run:
+        print("[dry-run] deterministic offline fixture; no Docker, no LLM calls")
+        results = dry_run_results(pairs)
+    else:
+        # Refuse before any API-key, Docker, smoke, image, or pair side effect.
+        if not preregistration_locked(preregistration):
+            print(
+                f"\n[ERROR] pre-registration addendum is not locked: {preregistration}\n"
+                f"        require the exact line {PREREGISTRATION_LOCKED_STATUS_LINE!r} "
+                f"and no {PREREGISTRATION_PLACEHOLDER!r} placeholder."
+            )
+            return 1
+        if not PREREGISTRATION_PATH.is_file():
+            print(f"\n[ERROR] carried-forward pre-registration is missing: {PREREGISTRATION_PATH}")
+            return 1
+        api_base = os.environ.get("LLM_API_BASE", PINNED_API_BASE)
+        model = os.environ.get("SAGAWARD_LLM", PINNED_MODEL)
+        if not route_matches_pinned(api_base, model):
+            print(
+                f"\n[ERROR] route does not match the pinned route: api_base={api_base!r} "
+                f"model={model!r}; require api_base={PINNED_API_BASE!r} "
+                f"host={PINNED_API_HOST!r} model={PINNED_MODEL!r}."
+            )
+            return 1
+        if not _api_key():
+            print("\n[ERROR] No LLM API key set. Export OPENROUTER_API_KEY or LLM_API_KEY.")
+            return 1
+        if not _docker_ready():
+            print(
+                "[ERROR] Docker not running (set SAGAWARD_DOCKER_CMD='sudo docker' if the "
+                "user isn't in the docker group)."
+            )
+            return 1
+        if not _smoke_test():
+            return 1
+        image_ids = collect_image_ids(pairs)
+        results = _run_all_pairs(pairs)
+
+    metadata["docker_image_ids"] = image_ids
+    analysis = compute_analysis(results)
+    counts = count_pairs(results, expected=len(pairs))
+    complete = is_complete(counts, metadata)
+    payload = _build_payload(
+        metadata=metadata,
+        counts=counts,
+        complete=complete,
+        analysis=analysis,
+        results=results,
+        image_ids=image_ids,
+    )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    write_csv(csv_path, results)
+    _print_summary(analysis, counts, complete)
+    print(f"\n[saved] {output_path}")
+    print(f"[saved] {csv_path}")
+    if not args.dry_run and not complete:
+        print(
+            "\n[ERROR] real run is incomplete; the artifact was written but is not a "
+            "result of record."
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

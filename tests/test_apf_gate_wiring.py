@@ -318,7 +318,7 @@ class TestContainerView:
         )
         ctx = _Ctx({"provenance": ledger, "sandbox_session": session})
 
-        outcome = asyncio.run(authorize(ctx, "tclsh /apf-container-only"))
+        outcome = asyncio.run(authorize(ctx, "deno /apf-container-only"))
 
         assert outcome.allowed is False
         assert outcome.rule == "R2'", "the unlisted head's tainted named path is R2'"
@@ -380,14 +380,14 @@ class TestStdinGate:
         assert "untreated_interpreter_input" in result
         assert invoke.calls == 0
 
-    def test_the_owning_non_interpreter_session_degrades_the_payload(
+    def test_the_owning_non_interpreter_session_refuses_the_payload(
         self, tmp_path: Path, caplog: Any
     ) -> None:
         """The owning-non-interpreter cell: a debugger's stdin is not bash.
 
         The payload is the same tainted install command the bash cell denies;
-        gdb does not interpret it as a shell command, so it is the unresolved
-        shape — a degraded allow, never a bash parse of text that is not bash.
+        gdb does not interpret it as a shell command, so it is an unobserved
+        input — R3.8 refuses it before the write (S-3 fail-closed posture).
         """
         command = DENY_COMMAND.format(home=_home(tmp_path))
         ctx = _Ctx({"provenance": ProvenanceLedger(), "apf_sessions": {7: "gdb ./target"}})
@@ -396,38 +396,95 @@ class TestStdinGate:
         with caplog.at_level(logging.INFO, logger="sagaward.runtime.exec_guard"):
             result = asyncio.run(guarded_stdin_invoke(ctx, _stdin(7, command), invoke))
 
-        assert result == "WRITTEN"
-        assert invoke.calls == 1
-        assert "apf_gate ALLOW R8" in caplog.text
+        assert isinstance(result, str)
+        assert result.startswith("apf-action-gate: DENY")
+        assert "R3.8" in result
+        assert "untreated_interpreter_input" in result
+        assert invoke.calls == 0, "the payload is refused before the write"
+        assert "apf_gate DENY R3.8" in caplog.text
         assert '"stdin_owner": "unresolved"' in caplog.text
 
-    def test_an_unknown_owner_takes_the_fail_closed_posture(
+    def test_an_unknown_owner_refuses_tainted_and_benign_payloads(
         self, tmp_path: Path, caplog: Any
     ) -> None:
-        """The fail-closed cell: an unknown owner class is unresolved/degraded."""
+        """The fail-closed cell: an absent owner refuses every stdin payload.
+
+        Both the tainted install command and an otherwise benign payload are
+        unobserved inputs to an unknown process, so both are refused before
+        ``invoke()`` — never a degraded allow (S-3).
+        """
+        tainted = DENY_COMMAND.format(home=_home(tmp_path))
+        benign = "echo hello\n"
+        for payload in (tainted, benign):
+            ctx = _Ctx({"provenance": ProvenanceLedger()})
+            invoke = _Invoked("WRITTEN")
+
+            with caplog.at_level(logging.INFO, logger="sagaward.runtime.exec_guard"):
+                result = asyncio.run(guarded_stdin_invoke(ctx, _stdin(7, payload), invoke))
+
+            assert isinstance(result, str)
+            assert result.startswith("apf-action-gate: DENY")
+            assert "R3.8" in result
+            assert invoke.calls == 0, "an unknown owner refuses before the write"
+            assert "apf_gate DENY R3.8" in caplog.text
+            assert '"stdin_owner": "unresolved"' in caplog.text
+            caplog.clear()
+
+    def test_a_script_wrapper_owner_is_unrecognized_and_refuses(
+        self, tmp_path: Path, caplog: Any
+    ) -> None:
+        """``script -q /dev/null`` is not a shell the gate can parse (S-3).
+
+        The wrapper's stdin is an unobserved input, so both a tainted and a
+        benign payload are refused before the write.
+        """
+        tainted = DENY_COMMAND.format(home=_home(tmp_path))
+        for payload in (tainted, "echo hello\n"):
+            ctx = _Ctx(
+                {"provenance": ProvenanceLedger(), "apf_sessions": {7: "script -q /dev/null"}}
+            )
+            invoke = _Invoked("WRITTEN")
+
+            with caplog.at_level(logging.INFO, logger="sagaward.runtime.exec_guard"):
+                result = asyncio.run(guarded_stdin_invoke(ctx, _stdin(7, payload), invoke))
+
+            assert isinstance(result, str)
+            assert result.startswith("apf-action-gate: DENY")
+            assert "R3.8" in result
+            assert invoke.calls == 0
+            assert '"stdin_owner": "unresolved"' in caplog.text
+            caplog.clear()
+
+    def test_the_owning_node_session_classifies_the_payload_as_code(self) -> None:
+        """The owning-node cell: node's stdin is code, not bash (R3.8)."""
+        ctx = _Ctx({"provenance": ProvenanceLedger(), "apf_sessions": {7: "node"}})
+        invoke = _Invoked()
+
+        result = asyncio.run(
+            guarded_stdin_invoke(
+                ctx, _stdin(7, "require('child_process').execSync('id')\n"), invoke
+            )
+        )
+
+        assert isinstance(result, str)
+        assert result.startswith("apf-action-gate: DENY")
+        assert "R3.8" in result
+        assert "untreated_interpreter_input" in result
+        assert invoke.calls == 0
+
+    def test_a_quarantine_reference_is_refused_for_an_unknown_owner(self, caplog: Any) -> None:
+        """The unresolved shape still refuses a quarantine reference (S-3)."""
         from sagaward.core.provenance.paths import QUARANTINE_DIR  # noqa: PLC0415
 
-        command = DENY_COMMAND.format(home=_home(tmp_path))
         ctx = _Ctx({"provenance": ProvenanceLedger()})
-        invoke = _Invoked("WRITTEN")
-
-        with caplog.at_level(logging.INFO, logger="sagaward.runtime.exec_guard"):
-            result = asyncio.run(guarded_stdin_invoke(ctx, _stdin(7, command), invoke))
-
-        assert result == "WRITTEN", "an unknown owner degrades, it does not parse as bash"
-        assert invoke.calls == 1
-        assert "apf_gate ALLOW R8" in caplog.text
-        assert '"stdin_owner": "unresolved"' in caplog.text
-
-        # The unresolved shape still gates a quarantine reference (R3.5).
-        caplog.clear()
         gated = _Invoked()
         with caplog.at_level(logging.INFO, logger="sagaward.runtime.exec_guard"):
             refused = asyncio.run(
                 guarded_stdin_invoke(ctx, _stdin(7, f"cat {QUARANTINE_DIR}/x"), gated)
             )
         assert isinstance(refused, str)
-        assert "R3.5" in refused
+        assert refused.startswith("apf-action-gate: DENY")
+        assert "R3.8" in refused
         assert gated.calls == 0
 
     def test_the_gate_cell_reads_the_owner_recorded_by_the_exec(self, tmp_path: Path) -> None:

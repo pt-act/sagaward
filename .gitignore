@@ -89,6 +89,7 @@ Thumbs.db
 schema.graphql
 
 .agents/
+.metis/
 .opencode/
 .kilo/
 .qwen/

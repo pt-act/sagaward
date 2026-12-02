@@ -39,7 +39,6 @@ from sagaward.interface.utils import (
     generate_run_name,
     image_exists,
     infer_target_type,
-    is_whitebox_scan,
     process_pull_line,
     resolve_diff_scope_context,
     rewrite_localhost_targets,
@@ -47,6 +46,7 @@ from sagaward.interface.utils import (
 )
 from sagaward.report.state import get_global_report_state
 from sagaward.report.writer import read_run_record, write_run_record
+from sagaward.runtime.image_policy import ImagePolicyError, pull_decision
 from sagaward.telemetry.logging import configure_dependency_logging
 
 
@@ -631,10 +631,7 @@ def display_completion_message(args: argparse.Namespace, results_path: Path) -> 
     console.print("\n")
     console.print(panel)
     console.print()
-    console.print(
-        "[#60a5fa]Sagaward[/]  [dim]·[/]  "
-        "[dim]local-only · no telemetry · your keys[/]"
-    )
+    console.print("[#60a5fa]Sagaward[/]  [dim]·[/]  [dim]local-only · no telemetry · your keys[/]")
     console.print()
 
 
@@ -648,7 +645,26 @@ def pull_docker_image() -> None:
         logger.debug("Docker image already present locally: %s", image)
         return
 
-    logger.info("Pulling docker image: %s", image)
+    try:
+        pull_decision(image)
+    except ImagePolicyError as exc:
+        logger.exception("Refusing to pull docker image %s", image)
+        console.print()
+        error_text = Text()
+        error_text.append("IMAGE NOT AVAILABLE", style="bold red")
+        error_text.append("\n\n", style="white")
+        error_text.append(str(exc), style="white")
+        panel = Panel(
+            error_text,
+            title="[bold white]SAGAWARD",
+            title_align="left",
+            border_style="red",
+            padding=(1, 2),
+        )
+        console.print(panel, "\n")
+        sys.exit(1)
+
+    logger.info("Pulling digest-pinned docker image: %s", image)
     console.print()
     console.print(f"[dim]Pulling image[/] {image}")
     console.print("[dim yellow]This only happens on first run and may take a few minutes...[/]")

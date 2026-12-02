@@ -425,10 +425,13 @@ def decide_action(action: Action, provenance: ProvenanceLedger) -> ActionDecisio
     decision = _decide_member(action, provenance)
     if decision.verdict == "DENY":
         return decision
+    degraded_decision = decision
     for member in action.members:
         # Same composite rule at every depth: a member that is itself a compound
         # (subshell / substitution body) has its own members decided too.
         member_decision = decide_action(member, provenance)
         if member_decision.verdict == "DENY":
             return member_decision
-    return decision
+        if member_decision.degraded:
+            degraded_decision = member_decision
+    return degraded_decision
