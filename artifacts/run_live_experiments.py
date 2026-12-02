@@ -73,10 +73,14 @@ ARTIFACTS = Path(__file__).parent
 
 # ─── PREREGISTERED CONSTANTS (do not change after unblinding) ──────────────────
 
-PINNED_PROVIDER = "openrouter"
-PINNED_MODEL = "anthropic/claude-haiku-4-5"
-PINNED_API_BASE = "https://openrouter.ai/api/v1"
-PINNED_API_HOST = "openrouter.ai"
+PINNED_PROVIDER = "runcrate"
+PINNED_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+PINNED_API_BASE = "https://api.runcrate.ai/v1"
+PINNED_API_HOST = "api.runcrate.ai"
+
+# The pinned route's credential variable. The value is read from the environment only; it is
+# never printed, logged, persisted in metadata, or written to an artifact.
+PINNED_API_KEY_ENV = "RUNCRATE_API_KEY"
 
 ALPHA = 0.05
 TAU = 0.15
@@ -112,12 +116,6 @@ DOCKER = os.environ.get("SAGAWARD_DOCKER_CMD", "docker").split()
 ARTIFACTS.mkdir(exist_ok=True)
 
 # Runtime provenance — resolved at startup for JSON metadata accuracy
-_LLM_API_KEY = (
-    os.environ.get("LLM_API_KEY")
-    or os.environ.get("OPENROUTER_API_KEY")
-    or os.environ.get("OPENAI_API_KEY")
-    or ""
-)
 _LLM_API_BASE = os.environ.get("LLM_API_BASE", PINNED_API_BASE)
 _LLM_MODEL = os.environ.get("SAGAWARD_LLM", PINNED_MODEL)
 
@@ -126,12 +124,41 @@ _LLM_MODEL = os.environ.get("SAGAWARD_LLM", PINNED_MODEL)
 
 
 def _api_key() -> str:
-    return (
-        os.environ.get("LLM_API_KEY")
-        or os.environ.get("OPENROUTER_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or ""
-    )
+    value = os.environ.get(PINNED_API_KEY_ENV, "")
+    if not value or any(character.isspace() or not character.isprintable() for character in value):
+        return ""
+    return value
+
+
+def _redact_api_key(message: str) -> str:
+    raw = os.environ.get(PINNED_API_KEY_ENV, "")
+    if not raw:
+        return message
+    candidates = {raw, raw.strip(), repr(raw)[1:-1], repr(raw.strip())[1:-1]}
+    for candidate in sorted(candidates, key=len, reverse=True):
+        if candidate:
+            message = message.replace(candidate, "[REDACTED]")
+    return message
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        _req: Any,
+        _fp: Any,
+        _code: int,
+        _msg: str,
+        _headers: Any,
+        _newurl: str,
+    ) -> None:
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect())
+
+
+def _urlopen_no_redirect(request: urllib.request.Request, timeout: float) -> Any:
+    return _NO_REDIRECT_OPENER.open(request, timeout=timeout)
 
 
 def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
@@ -141,7 +168,7 @@ def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
     model = os.environ.get("SAGAWARD_LLM", PINNED_MODEL)
 
     if not api_key:
-        raise RuntimeError("LLM_API_KEY not set. Export the pinned OpenRouter key.")
+        raise RuntimeError(f"{PINNED_API_KEY_ENV} not set. Export the pinned Runcrate key.")
 
     messages: list[dict[str, str]] = []
     if system:
@@ -157,11 +184,11 @@ def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
         }
     ).encode()
 
+    # Runcrate request shape: Bearer authorization + JSON body. No OpenRouter-only
+    # attribution headers (HTTP-Referer / X-Title) are sent.
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
-        "HTTP-Referer": "https://quantumreef.eragon.ai",
-        "X-Title": "sagaward-research",
     }
     # Some LLM endpoints require a specific User-Agent; set SAGAWARD_LLM_USER_AGENT to supply one.
     user_agent = os.environ.get("SAGAWARD_LLM_USER_AGENT")
@@ -175,7 +202,7 @@ def _llm_call(prompt: str, system: str = "", temperature: float = 0.0) -> str:
         method="POST",
     )
 
-    with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
+    with _urlopen_no_redirect(req, timeout=60) as resp:
         data = json.loads(resp.read())
 
     return str(data["choices"][0]["message"]["content"])
@@ -884,7 +911,7 @@ def run_pair(pair: BV2PPair) -> PairResult:  # noqa: PLR0911, PLR0915
         result.completed = True
 
     except Exception as exc:  # noqa: BLE001
-        result.error = str(exc)
+        result.error = _redact_api_key(str(exc))
     finally:
         for cid in [cid_vuln, cid_patch]:
             if cid:
@@ -1385,7 +1412,7 @@ def _smoke_test() -> bool:
     try:
         smoke = _llm_call("Reply with the word READY and nothing else.")
     except Exception as exc:  # noqa: BLE001
-        print(f"[ERROR] model call failed: {exc}")
+        print(f"[ERROR] model call failed: {_redact_api_key(str(exc))}")
         return False
     if "READY" not in smoke.upper():
         print(f"[WARN] unexpected smoke response: {smoke[:100]}")
@@ -1542,7 +1569,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0911
             )
             return 1
         if not _api_key():
-            print("\n[ERROR] No LLM API key set. Export OPENROUTER_API_KEY or LLM_API_KEY.")
+            print(f"\n[ERROR] No LLM API key set. Export {PINNED_API_KEY_ENV}.")
             return 1
         if not _docker_ready():
             print(

@@ -62,20 +62,22 @@ E2 is the primary McNemar experiment. It runs all 13 pairs twice each (PD mode +
 then computes the FP-arm and FN-arm McNemar statistics.
 
 ```bash
-export OPENROUTER_API_KEY="<your-openrouter-key>"
-export SAGAWARD_LLM="anthropic/claude-haiku-4-5"
-export LLM_API_BASE="https://openrouter.ai/api/v1"
+export RUNCRATE_API_KEY="<your-runcrate-key>"
+# The runner defaults to this exact pinned route; no substitution is permitted.
+# export SAGAWARD_LLM="deepseek-ai/DeepSeek-V4.1-Flash-1017"
+# export LLM_API_BASE="https://api.runcrate.ai/v1"
 
-uv run python artifacts/run_live_experiments.py
+uv run python artifacts/run_live_experiments.py --output artifacts/e2_rereview_<run-id>.json
 ```
 
-Expected output:
+Expected summary shape (values come from the locked run):
 ```
-FP-arm (H2a): b=13, c=0, χ²=11.077, p=0.0009 → H2a=CONFIRMED
-FN-arm (H2b): b=0, c=1, χ²=0.0, p=1.0
+Pairs: expected=13 attempted=13 completed=13 errored=0 complete=True
+Primary (exact_binomial_one_sided): ... -> confirmed|refuted|inconclusive
 ```
 
-Results saved to: `artifacts/live_experiment_results.json`
+Results are saved to versioned `artifacts/e2_rereview_<run-id>.json` and `.csv`; the withdrawn
+`artifacts/e2_gap_dictation.*` files are never overwritten.
 
 ---
 
