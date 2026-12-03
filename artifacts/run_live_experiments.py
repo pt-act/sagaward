@@ -80,7 +80,7 @@ PINNED_API_BASE = "https://api.dl.new/v1"
 PINNED_API_HOST = "api.dl.new"
 PINNED_API_KEY_ENV = "DL_API_KEY"
 PINNED_USER_AGENT = "autopilot/3.28.1 (+https://github.com/directionally-local/autopilot)"
-PINNED_MAX_TOKENS = 4096
+PINNED_MAX_TOKENS = 16384
 
 ALPHA = 0.05
 TAU = 0.15

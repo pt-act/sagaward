@@ -383,7 +383,7 @@ def test_pinned_route_constants_are_the_autopilot_route() -> None:
     assert runner.PINNED_API_HOST == "api.dl.new"
     assert runner.PINNED_API_KEY_ENV == "DL_API_KEY"
     assert runner.PINNED_USER_AGENT.startswith("autopilot/")
-    assert runner.PINNED_MAX_TOKENS == 4096
+    assert runner.PINNED_MAX_TOKENS == 16384
 
 
 def test_route_gate_requires_exact_pinned_base() -> None:
@@ -837,7 +837,7 @@ def test_llm_call_uses_bearer_json_and_the_pinned_endpoint(
     assert captured["headers"]["x-request-id"].startswith("sagaward-e2-")
     assert captured["body"]["model"] == "deepseek/deepseek-v4.1-flash-1017"
     assert "stream" not in captured["body"]
-    assert captured["body"]["max_tokens"] == 4096
+    assert captured["body"]["max_tokens"] == 16384
 
 
 def test_llm_call_sends_no_openrouter_attribution_headers(
