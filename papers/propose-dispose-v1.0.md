@@ -193,7 +193,7 @@ inflate Prec_gate (the harness owns that). §4.3 tests this formally.
 Static V2P benchmarks pair vulnerable source-code with its patch. **B-V2P pairs live,
 containerized applications** at vulnerable (`VULN_MODE=1`) and patched (`VULN_MODE=0`) commits,
 each ground-truth labeled with the vulnerable endpoint(s). The corpus is deliberately small-gap
-biased (Jaccard change distance $\approx$ 0.05–0.15) to stress-test gap-dictation: single-stage
+biased (Jaccard change distance $\approx$ 0.06–0.13) to stress-test gap-dictation: single-stage
 detectors that reason over surface-code distance should fail here.
 
 **Surface-gap metric (design time).** We measure $\delta_{\text{gap}}$ as the Jaccard distance between the
