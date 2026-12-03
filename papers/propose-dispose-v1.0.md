@@ -1,8 +1,8 @@
 # Propose–Dispose: Escaping the False-Positive Arm of Gap-Dictation in LLM-Assisted Web Vulnerability Discovery
 
 **Version:** v1.0 (correction draft)
-**Date:** 2026-12-02
-**Status:** Draft — E1, E3, and E4 results incorporated; E2 (H2a) withdrawn, re-run pending
+**Date:** 2026-12-03
+**Status:** Draft — E1, E3, and E4 results incorporated; E2 rebuilt 2026-12-03, result inconclusive, no H2a claim
 **Authors:** PT-ACT Security Research
 
 **Authorship disclosure:** the paper's drafting was AI-assisted under human direction and verification; the experiments, the corpus, and the analysis are human-designed and human-verified.
@@ -20,16 +20,16 @@ proposer surveys the application attack surface and emits candidate vulnerabilit
 confirms or rejects each candidate by executing parameterized probes that produce a behavioral
 evidence class (`diff`, `callback`, `reachability`). This structural separation breaks the
 precision–recall tradeoff at the confirmation gate: confirmation precision (`Prec_gate`) is
-determined by the harness hardware logic, not by how aggressively the proposer reasons.
-
 We validate on a **Behavioral Vulnerability-to-Patch (B-V2P)** corpus of 13 containerized live
-web-application pairs at vulnerable and patched commits, deliberately biased toward small semantic
-gap (Jaccard ≈ 0.06–0.13) to stress-test gap-dictation. The **primary finding** (H2a,
-gap-stratified paired McNemar) is **WITHDRAWN**: the retained E2 run covered 10 of the 13 pairs,
+web-application pairs at vulnerable and patched commits, designed small-gap by code diff
+(Jaccard ≈ 0.06–0.13) to stress-test gap-dictation. The original E2 result (H2a,
+gap-stratified paired McNemar) was **WITHDRAWN**: the retained run covered 10 of the 13 pairs,
 its harness compared the patched container with itself (so the FP-arm could not fail), and the
-baseline received the identical prompt for both sides. The rebuilt experiment (§4.3) is the
-precondition for any H2a claim. The false-negative arm is gate-neutral — Sagaward inherits
-exactly the proposer's recall ceiling, with no shrinkage (H2b: b=0, c=1, p=1.0 — tied).
+baseline received the identical prompt for both sides. The **rebuilt E2** (§4.3) ran clean on all
+13 pairs and is **INCONCLUSIVE**: the FP-arm exact one-sided McNemar gives b=1, c=0, p=0.5, and
+only 2 of the 13 pairs fall in the measured small-gap stratum, below the preregistered power
+floor of 10 discordant pairs — so no H2a claim can be made. The false-negative arm is gate-neutral — Sagaward inherits
+exactly the proposer's recall ceiling, with no shrinkage (H2b: b=0, c=0, p=1.0).
 Secondary findings: (1) proposal aggressiveness does not degrade
 confirmation precision at any threshold (H1, Prec_gate=1.000 throughout); (2) targeted
 proposer-side interventions lift category-specific recall without any precision cost (H3,
@@ -73,7 +73,7 @@ hallucinate an HTTP 200 response on code that returns 403.
 | # | Hypothesis | Falsifier |
 |---|---|---|
 | **H1** | *Tradeoff break.* As proposal aggressiveness rises, Propose–Dispose maintains Prec_gate ≈ 1.0 while recall rises; single-stage precision degrades. | Prec_gate falls materially as R_prop rises. |
-| **H2a** | *FP-arm escape (primary).* On small-gap B-V2P pairs, Sagaward does not fire on patched deployments; single-stage proxy does. McNemar b>c, p<0.05. | Sagaward FP-arm win not statistically significant. |
+| **H2a** | *FP-arm escape (primary).* On small-gap B-V2P pairs, Sagaward does not fire on patched deployments; single-stage proxy does. McNemar b>c, p<0.05. | Sagaward FP-arm win not statistically significant. Observed: inconclusive, b=1, c=0, p=0.5 (§4.3). |
 | **H2b** | *FN-arm honest (secondary).* The proposer's recall is the end-to-end ceiling; the gate adds no shrinkage. | R_e2e < R_prop (gate introduces FN leakage). |
 | **H3** | *Interventions unlock recall.* Control-Path, Knowledge-Path, and C1–C8 Checklist each lift R_prop on their targeted failure category; Prec_gate stays ≈ 1.0. | Intervention shows no gain on targeted category, or Prec_gate decreases. |
 | **H4** | *Perturbation invariance.* Confirmation verdicts are invariant under semantic-preserving surface perturbations; single-stage proxy verdicts flip. | Sagaward verdict variance ≈ proxy variance. |
@@ -85,11 +85,10 @@ hallucinate an HTTP 200 response on code that returns 403.
    relocated from the FP arm to the FN arm — the proposer's recall gap.
 2. **The B-V2P benchmark** (§3). Thirteen containerized web-app pairs, small-gap biased, with
    harness types spanning differential (P2), callback/reachability (P3/P0), and SQLi.
-3. **The E2 result is WITHDRAWN** (§4.3). The original FP-arm McNemar (n=10, b=10, c=0) is not a
-   valid result: the harness compared the patched container with itself and the baseline received
-   the identical prompt for both sides. The rebuilt experiment is the precondition for the H2a
-   claim; the retained artefact (n=10, b=10, c=0, χ²=8.1, p≈0.0044 continuity-corrected) is
-   marked withdrawn.
+3. **The rebuilt E2 result is INCONCLUSIVE** (§4.3). The original FP-arm McNemar (n=10, b=10, c=0) is not a
+valid result: the harness compared the patched container with itself and the baseline received
+the identical prompt for both sides; the retained artefact (n=10, b=10, c=0, χ²=8.1, p≈0.0044 continuity-corrected) is
+marked withdrawn. The rebuilt experiment ran clean on all 13 pairs (2026-12-03) and returns b=1, c=0, p=0.5 — inconclusive, because only 2 pairs fall in the measured small-gap stratum against a preregistered power floor of 10 discordant pairs. No H2a claim is made.
 4. **Honest accounting of the FN limit** (§4.3). H2b: b=0, c=1 (one path-traversal FN — harness probe edge case); the FN arm is the
    proposer's recall ceiling, not escaped and not overclaimed.
 5. **Three targeted interventions** (§4.3). Control-Path, Knowledge-Path, and C1–C8 Checklist
@@ -246,8 +245,8 @@ produced by that proxy.
 
 For the gap-stratified paired McNemar test (H2a), we require: at least 10 discordant pairs
 (Sagaward\_correct=1, proxy\_correct=0 or vice versa) for a McNemar test to achieve adequate power
-(α=0.05, one-sided). The retained E2 run covered 10 of the 13 small-gap pairs and returned
-`sufficient=True` (b=10, c=0); the result is withdrawn (§4.3) because the run could not fail.
+(α=0.05, one-sided). The retained E2 run covered 10 of the 13 pairs and returned
+`sufficient=True` (b=10, c=0); the result is withdrawn (§4.3) because the run could not fail. The rebuilt E2 (2026-12-03) covered all 13 pairs: only 2 fall in the measured small-gap stratum (gap ≤ 0.15, measured from live probe responses), so the preregistered power floor of 10 discordant pairs was not met and the test is inconclusive (§4.3).
 
 ### 3.4 Evaluation Protocol
 
@@ -327,7 +326,7 @@ maximal recall — the tradeoff is measured on the precision axis.
 *Caveat:* The endpoint universe is synthetic (10 endpoints, 2 labeled). Full empirical validation
 requires a live LLM proposal sweep over a larger real-target surface.
 
-### 4.3 E2 — Gap-Dictation (H2a/H2b) — **WITHDRAWN**
+### 4.3 E2 — Gap-Dictation (H2a/H2b) — **REBUILT, INCONCLUSIVE**
 
 > **WITHDRAWN (S-2, 2026-11-21).** The E2 result is not a valid measurement of the FP-arm. Two
 > defects made the comparison unable to fail: (1) the Sagaward arm compared the patched container
@@ -338,17 +337,16 @@ requires a live LLM proposal sweep over a larger real-target surface.
 > builds the baseline's patched-side prompt from the patched container's own observed behaviour.
 > The retained artefact (`artifacts/e2_gap_dictation.json`, n=10, b=10, c=0) is kept for
 > audit and must not be cited until the rebuilt experiment is re-run. The arXiv submission is
-> gated behind this rebuild.
+> gated behind this rebuild. The rebuild ran 2026-12-03 (§4.3.4) and is inconclusive; no H2a claim is made.
 
 #### 4.3.1 Study Design
 
-For each of the 10 small-gap B-V2P pairs (Jaccard ≈ 0.06–0.13), we record per-side verdict
+For each of the 13 B-V2P pairs (designed small-gap by code diff, Jaccard ≈ 0.06–0.13; measured gap per §4.3.4), we record per-side verdict
 correctness:
 - **FP-arm:** patched deployment — Sagaward correct iff no harness confirmation fires.
 - **FN-arm:** vuln deployment — Sagaward correct iff harness confirmation fires.
 
-Power check: n=10, sufficient=True (required discordant pairs for α=0.05 one-sided McNemar ≈ 9
-at β=0.80).
+Power check (preregistered): 10 discordant pairs required for an α=0.05 one-sided McNemar. The retained run reported n=10, sufficient=True — withdrawn, because the run could not fail. The rebuilt run observed 1 discordant pair in the small-gap stratum; the floor was not met (§4.3.4).
 
 #### 4.3.2 FP-Arm Results (H2a) — WITHDRAWN
 
@@ -362,9 +360,34 @@ for the H2a claim.
 The retained run reported Sagaward 10/10 correct on the vuln side, proxy 10/10, b=0, c=0,
 p≈1.000. (The live run reported one FN on `path_traversal_proxy`; the retained artefact does not
 reproduce it.) The FN-arm reading is unaffected by the FP-arm defect: the gate adds no FN
-shrinkage, and the FN arm is the proposer's recall ceiling. The rebuilt experiment re-measures it.
+shrinkage, and the FN arm is the proposer's recall ceiling. The rebuilt experiment (2026-12-03) re-measured it: Sagaward and proxy agree on all 13 vuln-side pairs (b=0, c=0, p=1.0) — inconclusive, and the gate adds no FN shrinkage.
 
 **Sagaward escapes the FP arm by construction; the FN arm is the proposer's recall ceiling.**
+#### 4.3.4 Rebuilt E2 (2026-12-03) — INCONCLUSIVE
+
+The rebuilt experiment ran 2026-12-03 under a locked, preregistered protocol
+(preregistration SHA-256 `52885c053fef7362a5ecb0d667fcee3c145bc0cd91080e3e6bc2944b5f246631`; route locked 2026-12-02T23:54:22Z;
+output-token ceiling locked 2026-12-03T00:58:02Z; run 2026-12-03T00:58:25Z).
+Proposer: DeepSeek V4.1 Flash (`deepseek/deepseek-v4.1-flash-1017`) via
+Autopilot (`autopilot/3.28.1`) on `https://api.dl.new/v1`, max_tokens 16384.
+Corpus revision `52ec258c`. Result of record:
+`artifacts/e2_rereview_autopilot_20261203T005825Z.json`
+(SHA-256 `07909e6b09f184308e132c3a15a44c6dc7eb9d6786b381cc150a547a2cddccae`).
+
+13/13 pairs completed, zero errors. Primary test (exact one-sided binomial
+McNemar, α=0.05, small-gap stratum): FP-arm b=1, c=0, p=0.5;
+FN-arm b=0, c=0, p=1.0; combined b=1, c=0, p=0.5 — **inconclusive** in all
+three arms. The preregistered power floor (10 discordant pairs) was not met:
+only 1 discordant pair was observed in the small-gap stratum.
+
+Measured gap (live probe responses; small iff g ≤ 0.15): mass-assign-profile
+0.0 and sqli-product-search 0.0 (small); openwebui-path-traversal-proxy 0.40;
+the remaining 10 pairs 0.89–0.92 (large). The corpus was designed small-gap
+by code diff, but a minimal patch (e.g. adding an auth check) changes the
+response surface completely — minimal diff does not mean small behavioural
+gap. The large-gap stratum is reported descriptively only and carries no
+H2a inference. No H2a claim is made. A future corpus must select pairs by
+measured gap (target 25+ small-gap pairs) before the test can be powered.
 
 ### 4.4 E3 — Intervention Ablation (H3/H3b)
 
@@ -532,11 +555,11 @@ not change the H1 structural result.
 ### 6.4 Corpus Size for Effect-Size Estimation
 
 The retained E2 run covered 10 pairs (b=10, c=0); the result is withdrawn (§4.3), so no
-McNemar adequacy claim is made. The corpus is not adequate for Spearman-ρ correlation between
+McNemar adequacy claim is made on it. The rebuilt E2 (2026-12-03) covered all 13 pairs and is inconclusive (§4.3): only 2 pairs fall in the measured small-gap stratum, so the McNemar power floor was not met. The corpus is not adequate for Spearman-ρ correlation between
 gap score and R_prop (which requires n≥30 for reliable ρ estimation at typical effect sizes).
 We do not report gap-recall correlation. The widths of the CIs on proportions (Prec_gate=1.000
 at n=10 yields 95% CI ≈ [0.69, 1.00]) reflect this limitation honestly. A corpus of n=20–30
-pairs would tighten CIs and enable gap-stratified subgroup analysis.
+pairs, selected by MEASURED gap (g ≤ 0.15) with 25+ small-gap pairs, would tighten CIs and enable gap-stratified subgroup analysis.
 
 ### 6.5 E3 Representativeness
 
@@ -554,6 +577,10 @@ surface perturbations on response metadata. They do not test robustness against 
 adversarial attacks on the harness itself (e.g., manipulation of HTTP status codes, injection of
 synthetic 2xx responses). We do not claim harness invariance under adversarial conditions; we
 claim invariance under the surface-level perturbations that would affect a text-reasoning proxy.
+
+### 6.7 Measured vs Designed Gap
+
+The corpus was designed small-gap by code diff (Jaccard ≈ 0.06–0.13), but the gap the H2a test uses is measured from live probe responses — and by that measure only 2 of the 13 pairs are small-gap. A minimal patch (e.g. adding an auth check) changes the response surface completely, so minimal diff does not mean small behavioural gap. The rebuilt E2 was therefore underpowered from the start: the preregistration rightly narrowed the primary test to the small-gap stratum, but nobody counted the measured small-gap pairs before locking the power floor. Any future corpus must select pairs by measured gap, not by assumed minimal diff.
 
 ---
 
@@ -623,10 +650,9 @@ deterministic behavioral harnesses rather than the language model. The core cont
 On the retained 10-pair run, the FP-arm result (b=10, c=0, χ²=8.1, p≈0.0044
 continuity-corrected) is **withdrawn** (S-2): the
 harness compared the patched container with itself and the baseline received the identical prompt
-for both sides, so the comparison could not fail. The structural claim stands — the FP arm is
-escaped by construction — but the empirical claim waits for the rebuilt experiment. The honest
-limit is stated plainly: the FN arm has b=0, c=1 (one pair where M4 confirmed the vuln but harness
-did not flip — path_traversal_proxy decode-cap; p=1.0, no significant FN tendency).
+for both sides, so the comparison could not fail. The rebuilt E2 (2026-12-03) ran clean on all 13 pairs and is **inconclusive** (FP-arm b=1, c=0, p=0.5; FN-arm b=0, c=0, p=1.0): only 2 pairs fall in the measured small-gap stratum, below the preregistered power floor of 10 discordant pairs. The structural claim stands — the FP arm is
+escaped by construction — but the empirical claim is untested at adequate power. The honest
+limit is stated plainly: the FN arm shows no discordant pairs in the rebuilt run (b=0, c=0, p=1.0); the gate adds no shrinkage.
 Sagaward escapes what we defined as the harder problem; it inherits the FN arm from its proposer.
 
 **The FN arm is neither tragic nor unexpected.** It is research-separable: proposer improvements,
@@ -697,7 +723,7 @@ containerized FastAPI; VULN_MODE controls the security delta via a single env va
 | sqli-product-search | synthetic | P2 diff | 0.13 | SQLi | Product search parameter interpolated unsafely |
 
 Pair counts by type: 5 real CVEs, 8 synthesized. By harness: P2 diff (11), P3 callback/
-reachability (2). Gap range: 0.06–0.13, all small-gap by design.
+reachability (2). Gap range by code diff (Jaccard): 0.06–0.13, all small-gap by design; measured behavioural gap (live probe responses, τ=0.15): 2 of 13 small-gap (see §4.3.4).
 
 ---
 
@@ -744,9 +770,9 @@ magnitudes.
 
 **Paper metadata:**
 - Sections: 8 main + Abstract + Appendices A/B/C = 12 sections
-- Experiments: M0, E1, E2 (withdrawn; re-run pending), E3, E4
+- Experiments: M0, E1, E2 (rebuilt 2026-12-03; inconclusive), E3, E4
 - Corpus: 13 B-V2P pairs (5 real CVEs, 8 synthesized)
-- Primary result: **WITHDRAWN** (S-2) — the retained E2 artefact is n=10, b=10, c=0, χ²=8.1, p≈0.0044 (continuity-corrected); the rebuilt experiment is the precondition for the H2a claim
-- Honest limit: H2b b=0,c=1 p=1.0 (tied, path_traversal harness unconfirmed); FN arm = proposer recall ceiling
-- Experiment pipeline: `artifacts/run_live_experiments.py` (E2; haiku via OpenRouter) / `artifacts/run_live_e1e3e4.py` (E1/E3/E4; haiku via OpenRouter + Docker)
+- Primary result: **INCONCLUSIVE** — rebuilt E2 (2026-12-03): 13/13 pairs, FP-arm b=1, c=0, p=0.5; FN-arm b=0, c=0, p=1.0; only 2 small-gap pairs vs a power floor of 10 discordant. No H2a claim. (Original E2 artefact n=10, b=10, c=0, χ²=8.1, p≈0.0044 remains WITHDRAWN, S-2.).
+- Honest limit: rebuilt E2 FN-arm b=0, c=0, p=1.0; FN arm = proposer recall ceiling. Measured gap: only 2 of 13 pairs small-gap (g ≤ 0.15); 10 of 13 measure 0.89–0.92.
+- Experiment pipeline: `artifacts/e2_rereview_autopilot_20261203T005825Z.json` (rebuilt E2; DeepSeek V4.1 Flash via Autopilot/dl.new) / `artifacts/run_live_e1e3e4.py` (E1/E3/E4; haiku via OpenRouter + Docker)
 - Corpus registry: `sagaward/research/corpus.py` (BV2P_CORPUS)
