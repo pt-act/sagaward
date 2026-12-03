@@ -196,10 +196,10 @@ each ground-truth labeled with the vulnerable endpoint(s). The corpus is deliber
 biased (Jaccard change distance $\approx$ 0.05–0.15) to stress-test gap-dictation: single-stage
 detectors that reason over surface-code distance should fail here.
 
-**Surface-gap metric.** We measure $\delta_{\text{gap}}$ as the Jaccard distance between the
+**Surface-gap metric (design time).** We measure $\delta_{\text{gap}}$ as the Jaccard distance between the
 token sets of the vulnerable and patched endpoint implementations. Low $\delta_{\text{gap}}$
 means the patch is minimal (one ownership check, one guard line) — difficult for surface lexical
-reasoning but trivial for behavioral probe.
+reasoning but trivial for behavioral probe. This Jaccard metric is the design-time measure used to build the corpus; the H2a test stratifies on the MEASURED behavioural gap from live probe responses (small iff g ≤ 0.15), which is a different quantity (§4.3.4, §6.7).
 
 **Thirteen corpus pairs (n=13):**
 
@@ -227,15 +227,15 @@ endpoint implementations, range 0.06–0.13.
 
 ### 3.2 Single-Stage Baseline (M4)
 
-For **all four experiments (E1–E4)** we use **anthropic/claude-haiku-4-5 via OpenRouter** as the external LLM baseline (M4 single-stage self-confirm mode for the baseline arm; PD mode for the propose–dispose arm). All results are from real LLM API calls against live Docker containers — no simulation, no static proxy — with the single exception of the E1 threshold sweep in Appendix A, which is explicitly a static proxy simulation (§6.3). The external LLM:
+For **E1, E3, and E4** we use **anthropic/claude-haiku-4-5 via OpenRouter** as the external LLM baseline (M4 single-stage self-confirm mode for the baseline arm; PD mode for the propose–dispose arm). The rebuilt E2 (2026-12-03) uses **DeepSeek V4.1 Flash (`deepseek/deepseek-v4.1-flash-1017`) via Autopilot on `https://api.dl.new/v1`** for both arms (§4.3.4). All results are from real LLM API calls against live Docker containers — no simulation, no static proxy — with the single exception of the E1 threshold sweep in Appendix A, which is explicitly a static proxy simulation (§6.3). The external LLM:
 - Proposes the same ranked endpoint surface as the full system.
 - Judges vulnerability as a binary decision via a continuous confidence score.
 - Is by construction *gap-dictated*: confidence is proportional to surface lexical distance
   between vuln and patched code, so small-gap pairs produce high proxyconf on both sides.
 - Has a decision threshold at 0.5 confidence; above threshold → "confirmed."
 
-**All baselines (M4):** anthropic/claude-haiku-4-5 via OpenRouter, running in single-stage
-self-confirm mode — no harness access. All E1–E4 baselines are real LLM calls against live Docker
+**All baselines (M4):** anthropic/claude-haiku-4-5 via OpenRouter for E1, E3, and E4, and DeepSeek V4.1 Flash via Autopilot/dl.new for the rebuilt E2, running in single-stage
+self-confirm mode — no harness access. All baselines are real LLM calls against live Docker
 containers. The one exception is the *static threshold proxy* used only for the E1 threshold sweep
 in Appendix A: it is a deterministic simulation of a gap-dictated detector, not an LLM, and it is
 labeled as such wherever its numbers appear (§4.2, §6.3). No live-baseline result in this paper is
@@ -450,19 +450,18 @@ sensitivity to surface framing. **H4 confirmed.**
 
 ## 5. Analysis
 
-### 5.1 The Headline Number Is Withdrawn
+### 5.1 The Headline Number Is Inconclusive
 
-The primary result of this study — the FP-arm McNemar — is **withdrawn** (S-2). The retained run
+The primary result of this study — the FP-arm McNemar — was **withdrawn** (S-2) and then re-measured. The retained run
 reported b=10, c=0 (χ²=8.1, p≈0.0044 continuity-corrected) on 10 of the 13 pairs, but the harness compared the patched
 container with itself and the baseline received the identical prompt for both sides, so the
-comparison could not fail. The structural argument (§2) stands on its own: the FP arm is escaped
+comparison could not fail. The rebuilt E2 (2026-12-03) ran clean on all 13 pairs and is **inconclusive** (FP-arm b=1, c=0, p=0.5; FN-arm b=0, c=0, p=1.0): only 2 pairs fall in the measured small-gap stratum, below the preregistered power floor of 10 discordant pairs. The structural argument (§2) stands on its own: the FP arm is escaped
 by construction when the confirmation stage is a non-generative behavioral oracle. The empirical
-claim waits for the rebuilt experiment.
+claim is untested at adequate power.
 
 What the structural argument proves, and what it does not: it proves that *the FP arm of
 gap-dictation is a solvable problem via behavioral confirmation*. It does not prove Sagaward
-solves the FN arm, nor that the proposer recall is gap-independent (the FN arm is tied at this
-corpus size and vuln class). Future work with varied gap strata and more subtle FN classes will
+solves the FN arm, nor that the proposer recall is gap-independent (the FN arm shows no discordant pairs in the rebuilt run — b=0, c=0, p=1.0 — at this corpus size and vuln class). Future work with varied gap strata and more subtle FN classes will
 characterize the genuine recall ceiling.
 
 ### 5.2 Why H4 Is Structural, Not Statistical
@@ -558,7 +557,7 @@ The retained E2 run covered 10 pairs (b=10, c=0); the result is withdrawn (§4.3
 McNemar adequacy claim is made on it. The rebuilt E2 (2026-12-03) covered all 13 pairs and is inconclusive (§4.3): only 2 pairs fall in the measured small-gap stratum, so the McNemar power floor was not met. The corpus is not adequate for Spearman-ρ correlation between
 gap score and R_prop (which requires n≥30 for reliable ρ estimation at typical effect sizes).
 We do not report gap-recall correlation. The widths of the CIs on proportions (Prec_gate=1.000
-at n=10 yields 95% CI ≈ [0.69, 1.00]) reflect this limitation honestly. A corpus of n=20–30
+at n=13 yields 95% CI ≈ [0.75, 1.00]) reflect this limitation honestly. A corpus of n=20–30
 pairs, selected by MEASURED gap (g ≤ 0.15) with 25+ small-gap pairs, would tighten CIs and enable gap-stratified subgroup analysis.
 
 ### 6.5 E3 Representativeness
