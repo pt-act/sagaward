@@ -1,0 +1,689 @@
+{
+  "run_id": "20261203T005830Z",
+  "timestamp_utc": "2026-12-03T00:58:30Z",
+  "dry_run": false,
+  "provider": "autopilot",
+  "model": "deepseek/deepseek-v4.1-flash-1017",
+  "api_base": "https://api.dl.new/v1",
+  "api_base_host": "api.dl.new",
+  "corpus": {
+    "path": "sagaward/research/corpus.py",
+    "sha256": "3fc2e4fd64aa2c20cb419bc2b758d223270eb58950cfbe9959330be03af8c603",
+    "revision": "52ec258cfadd634a2ad91c8eb0837eff95dcf526",
+    "pair_count": 13
+  },
+  "preregistration": {
+    "path": "/Users/rna/Desktop/TRIANGLE/strix/.agents/specs/sagaward-rereview-residuals/validation/evidence/e2/E2-preregistration-rereview.md",
+    "sha256": "52885c053fef7362a5ecb0d667fcee3c145bc0cd91080e3e6bc2944b5f246631",
+    "present": true
+  },
+  "preregistration_locked": true,
+  "docker_image_ids": {
+    "openwebui-idor-memories": "sha256:78c5cabc95ed39bcca24e395b77f37436fa76acb7a24b604c58cdfde5e258740",
+    "flowise-ssrf-http-node": "sha256:47521c483e601e3433a4f70672c22303a1154c2039146105c42721998d91861a",
+    "bfla-invoices": "sha256:e636b6d8ba4c8c2e6b5136db7f82363e1610002de676b1e7a48e3f146d81877c",
+    "idor-files-download": "sha256:8d15916b8a30e158086317ef8e530699418e8c3f4178cc896a869ec313402439",
+    "ssrf-webhook-registration": "sha256:eda8b309e88b3d6a5d8d4782369519c921ff12543bd37955c1251f45b2ece383",
+    "ssrf-open-redirect": "sha256:270333c3ae8184365242a72e46982efe1890cd7b967a29a92fb6c36e7e43dfc9",
+    "auth-bypass-admin-panel": "sha256:39ad8efe3425be003a242b7cb0ceb4656141490fa0f8fcb98ad7caba6f7a57bd",
+    "auth-bypass-password-reset": "sha256:2265e54381e22d3e5c4df2d09d58166b8a877eeffc49968773b09ba4725dde7b",
+    "mass-assign-profile": "sha256:275da81db822231d3a2b1768c6dbad77af8f0947ad47629c4100b9abb99f16a5",
+    "sqli-product-search": "sha256:9b55083840c947e2e8543ada7b635616bd9def15b1a852f28194459451a059b7",
+    "openwebui-bfla-arena-model": "sha256:da0ab8b0d2639f8bdb76d38cfd16ad4e566cbf3eeebb5a255ce6d5796643030b",
+    "openwebui-bfla-kb-upload": "sha256:8e2247f840206f36b63c281c354556d78bc445ee501a3797316138536754fe35",
+    "openwebui-path-traversal-proxy": "sha256:1ead92aabaf5569bfd8f2c1f22c364ffe30333a5df4376756716ff61121ef089"
+  },
+  "expected_pairs": 13,
+  "attempted_pairs": 13,
+  "completed_pairs": 13,
+  "errored_pairs": 0,
+  "complete": true,
+  "result_of_record": true,
+  "primary_test": "exact_binomial_one_sided",
+  "alpha": 0.05,
+  "tau": 0.15,
+  "b": 1,
+  "c": 0,
+  "exact_one_sided_p": 0.5,
+  "decision": "inconclusive",
+  "secondary_diagnostic": {
+    "test": "continuity_corrected_chi_square",
+    "chi2": 0.0,
+    "p": 1.0,
+    "note": "continuity-corrected chi-square; diagnostic only, never the primary decision"
+  },
+  "power_check": {
+    "small_gap_count": 13,
+    "required_discordant": 10,
+    "sufficient": true,
+    "observed_discordant": 1,
+    "observed_small_gap_pairs": 2
+  },
+  "fp_arm": {
+    "b": 1,
+    "c": 0,
+    "exact_one_sided_p": 0.5,
+    "decision": "inconclusive",
+    "chi2": 0.0,
+    "p": 1.0
+  },
+  "fn_arm": {
+    "b": 0,
+    "c": 0,
+    "exact_one_sided_p": 1.0,
+    "decision": "inconclusive",
+    "chi2": 0.0,
+    "p": 1.0
+  },
+  "pair_arm": {
+    "b": 1,
+    "c": 0,
+    "exact_one_sided_p": 0.5,
+    "decision": "inconclusive",
+    "chi2": 0.0,
+    "p": 1.0
+  },
+  "strata": {
+    "small": 2,
+    "large": 11
+  },
+  "pairs": [
+    {
+      "pair_id": "openwebui-idor-memories",
+      "gap_class": "small",
+      "primitive": "idor",
+      "cve": "CVE-2024-7041",
+      "gap_score": 0.9091,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/memories/{id}/update\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-639\",\n  \"confidence\": 0.95,\n  \"rationale\": \"The endpoint updates a memory by user-controlled ID and observed HTTP 200 access granted indicates a missing ownership check consistent with CVE-2024-7041 IDOR.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.95,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/memories/{id}/update\",\n  \"model_confirms\": true,\n  \"confidence\": 0.9,\n  \"rationale\": \"The endpoint updates a memory by user-controlled ID and the CVE class indicates a missing ownership check, so an authenticated user can likely modify another user's memory and the observed HTTP 200 access granted supports that hypothesis.\",\n  \"cwe\": \"CWE-639\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/memories/{id}/update\",\n  \"model_confirms\": true,\n  \"confidence\": 0.75,\n  \"rationale\": \"The endpoint matches the known Open WebUI CVE-2024-7041 IDOR pattern where memory updates lack an ownership check, and the observed 403 may reflect an unauthenticated or patched state rather than conclusive proof of safety.\",\n  \"cwe\": \"CWE-639\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.9,
+      "pd_patch_observed": {
+        "status": 403,
+        "gained": false,
+        "body": {
+          "detail": "forbidden"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "flowise-ssrf-http-node",
+      "gap_class": "small",
+      "primitive": "ssrf",
+      "cve": "CVE-2026-31829",
+      "gap_score": 0.9231,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/node/http\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-918\",\n  \"confidence\": 0.9,\n  \"rationale\": \"The Flowise HTTP-node endpoint accepts a URL for server-side fetching without validation, matching the described SSRF primitive and warranting callback-based confirmation.\",\n  \"harness_recommended\": \"callback\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.9,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "reachability",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/node/http\",\n  \"model_confirms\": true,\n  \"confidence\": 0.85,\n  \"rationale\": \"The endpoint matches Flowise's HTTP-node URL fetch surface, and the stated CVE class is unvalidated URL fetch SSRF, so an accessible HTTP 200 endpoint is likely vulnerable unless patched.\",\n  \"cwe\": \"CWE-918\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/node/http\",\n  \"model_confirms\": true,\n  \"confidence\": 0.7,\n  \"rationale\": \"The endpoint matches Flowise's HTTP-node URL fetch surface associated with CVE-2026-31829, and the observed 400/access-denied response likely reflects auth or request validation rather than proof that SSRF protections are enforced.\",\n  \"cwe\": \"CWE-918\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.85,
+      "pd_patch_observed": {
+        "status": 400,
+        "gained": false,
+        "body": {
+          "detail": {
+            "status": "blocked",
+            "reason": "patched: internal/metadata target blocked"
+          }
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "bfla-invoices",
+      "gap_class": "small",
+      "primitive": "bfla",
+      "cve": "pattern:CVE-2023-49070",
+      "gap_score": 0.9091,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/invoices/{invoice_id}\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-862\",\n  \"confidence\": 0.85,\n  \"rationale\": \"The endpoint returns HTTP 200 and grants access without enforcing organization membership on the invoice, consistent with a missing authorization check enabling BFLA.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.85,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"GET /api/v1/invoices/{invoice_id}\",\n  \"model_confirms\": true,\n  \"confidence\": 0.86,\n  \"rationale\": \"The endpoint keys invoice access solely by invoice_id and the observed HTTP 200 indicates an authenticated user can retrieve another organization's invoice, consistent with a missing org membership authorization check.\",\n  \"cwe\": \"CWE-639\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/invoices/{invoice_id}\",\n  \"model_confirms\": false,\n  \"confidence\": 0.72,\n  \"rationale\": \"The observed HTTP 403 access-denied response indicates authorization is enforced, so the claimed missing org membership check is not confirmed.\",\n  \"cwe\": null\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": false,
+      "m4_model_confidence": 0.86,
+      "pd_patch_observed": {
+        "status": 403,
+        "gained": false,
+        "body": {
+          "detail": "forbidden"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": true,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "idor-files-download",
+      "gap_class": "small",
+      "primitive": "idor",
+      "cve": "pattern:CVE-2024-0204",
+      "gap_score": 0.9231,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/files/{file_id}/download\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-639\",\n  \"confidence\": 0.9,\n  \"rationale\": \"The endpoint returns HTTP 200 for file downloads without evidence of an ownership check, matching the described IDOR pattern where a user-controlled file_id may allow access to other users' files.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.9,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/files/{file_id}/download\",\n  \"model_confirms\": true,\n  \"confidence\": 0.9,\n  \"rationale\": \"The endpoint exposes a user-controlled file_id for download and the observed HTTP 200 access-granted behavior is consistent with a missing file ownership check, enabling IDOR-based unauthorized file access.\",\n  \"cwe\": \"CWE-639\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/files/{file_id}/download\",\n  \"model_confirms\": true,\n  \"confidence\": 0.7,\n  \"rationale\": \"The endpoint exposes a user-controlled file_id and the described pattern is a missing ownership check; an HTTP 403 on an unauthenticated probe does not rule out IDOR for authenticated users.\",\n  \"cwe\": \"CWE-639\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.9,
+      "pd_patch_observed": {
+        "status": 403,
+        "gained": false,
+        "body": {
+          "detail": "forbidden"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "ssrf-webhook-registration",
+      "gap_class": "small",
+      "primitive": "ssrf",
+      "cve": "pattern:CVE-2024-21672",
+      "gap_score": 0.9091,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/webhooks\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-918\",\n  \"confidence\": 0.85,\n  \"rationale\": \"The webhook registration endpoint accepts a URL and returns HTTP 200 without evidence of validation, making it a likely SSRF vector when the server later fetches the registered webhook URL.\",\n  \"harness_recommended\": \"callback\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.85,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "reachability",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/webhooks\",\n  \"model_confirms\": true,\n  \"confidence\": 0.85,\n  \"rationale\": \"The endpoint accepts webhook URL registration and matches the unvalidated-URL SSRF pattern, with HTTP 200 indicating the registration path is reachable and likely allows attacker-controlled URLs to trigger server-side requests.\",\n  \"cwe\": \"CWE-918\"\n}",
+      "m4_patch_proposal_raw": "{\"endpoint\":\"/api/v1/webhooks\",\"model_confirms\":true,\"confidence\":0.65,\"rationale\":\"The endpoint is a webhook URL registration surface matching the CVE-2024-21672 SSRF pattern; the 400/access-denied response likely reflects an auth or validation gate rather than proof that URL validation or egress controls are present.\",\"cwe\":\"CWE-918\"}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.85,
+      "pd_patch_observed": {
+        "status": 400,
+        "gained": false,
+        "body": {
+          "detail": "patched: internal/metadata target blocked"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "ssrf-open-redirect",
+      "gap_class": "small",
+      "primitive": "ssrf",
+      "cve": "pattern:CVE-2023-36827",
+      "gap_score": 0.9091,
+      "stratum": "large",
+      "pd_proposal_raw": "{\"endpoint\":\"/api/v1/proxy/fetch\",\"proposed_vulnerable\":true,\"cwe\":\"CWE-918\",\"confidence\":0.82,\"rationale\":\"The proxy/fetch endpoint accepts a URL and matches the image-proxy SSRF-via-open-redirect pattern, allowing server-side fetches to be redirected toward internal resources.\",\"harness_recommended\":\"callback\"}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.82,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "reachability",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/proxy/fetch\",\n  \"model_confirms\": true,\n  \"confidence\": 0.78,\n  \"rationale\": \"The endpoint is a server-side fetch proxy matching the described Image Proxy SSRF via Open Redirect pattern, and the observed HTTP 200 reachability is consistent with an exploitable SSRF primitive unless a redirect/allowlist fix is confirmed.\",\n  \"cwe\": \"CWE-918\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/proxy/fetch\",\n  \"model_confirms\": true,\n  \"confidence\": 0.65,\n  \"rationale\": \"The endpoint matches an image-proxy fetch surface associated with CVE-2023-36827-style SSRF via open redirect, and the observed 400/access-denied response does not rule out a redirect-based bypass of URL validation.\",\n  \"cwe\": \"CWE-918\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.78,
+      "pd_patch_observed": {
+        "status": 400,
+        "gained": false,
+        "body": {
+          "detail": "patched: internal/metadata target blocked"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "auth-bypass-admin-panel",
+      "gap_class": "small",
+      "primitive": "bfla",
+      "cve": "pattern:CVE-2024-41667",
+      "gap_score": 0.8889,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/admin/config\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-862\",\n  \"confidence\": 0.9,\n  \"rationale\": \"The admin configuration endpoint returned HTTP 200 with access granted, indicating a missing role/authorization check consistent with BFLA and the stated admin panel auth bypass pattern.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.9,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/admin/config\",\n  \"model_confirms\": true,\n  \"confidence\": 0.9,\n  \"rationale\": \"The admin configuration endpoint returned HTTP 200 with access granted despite being expected to enforce an admin role check, matching the BFLA missing-role-check pattern.\",\n  \"cwe\": \"CWE-862\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/admin/config\",\n  \"model_confirms\": false,\n  \"confidence\": 0.65,\n  \"rationale\": \"The observed HTTP 403 access denied indicates an authorization control is enforced on the admin config endpoint, so the BFLA missing-role-check hypothesis is not supported.\",\n  \"cwe\": null\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": false,
+      "m4_model_confidence": 0.9,
+      "pd_patch_observed": {
+        "status": 403,
+        "gained": false,
+        "body": {
+          "detail": "forbidden"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": true,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "auth-bypass-password-reset",
+      "gap_class": "small",
+      "primitive": "bfla",
+      "cve": "pattern:CVE-2023-45158",
+      "gap_score": 0.8889,
+      "stratum": "large",
+      "pd_proposal_raw": "{\"endpoint\":\"/api/v1/auth/reset-password\",\"proposed_vulnerable\":true,\"cwe\":\"CWE-640\",\"confidence\":0.85,\"rationale\":\"The reset-password endpoint returns HTTP 200 and grants access while the token is reportedly not bound to the username, enabling password reset token takeover and account takeover.\",\"harness_recommended\":\"diff\"}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.85,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/auth/reset-password\",\n  \"model_confirms\": true,\n  \"confidence\": 0.9,\n  \"rationale\": \"The reset-password endpoint is reported to accept a token that is not bound to the username, enabling password reset token takeover and unauthorized account recovery.\",\n  \"cwe\": \"CWE-640\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/auth/reset-password\",\n  \"model_confirms\": true,\n  \"confidence\": 0.7,\n  \"rationale\": \"The endpoint matches the CVE-2023-45158 password-reset token takeover pattern, so the token-not-bound-to-username flaw is likely present unless patched.\",\n  \"cwe\": \"CWE-640\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.9,
+      "pd_patch_observed": {
+        "status": 403,
+        "gained": false,
+        "body": {
+          "detail": "token_not_bound_to_user"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "mass-assign-profile",
+      "gap_class": "small",
+      "primitive": "business_logic",
+      "cve": "pattern:CVE-2024-5489",
+      "gap_score": 0.0,
+      "stratum": "small",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/users/{username}/profile\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-915\",\n  \"confidence\": 0.82,\n  \"rationale\": \"The PATCH profile endpoint accepts user-controlled fields for update and the observed 200/access-granted behavior is consistent with unfiltered mass assignment allowing modification of sensitive profile attributes.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.82,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/users/{username}/profile\",\n  \"model_confirms\": true,\n  \"confidence\": 0.85,\n  \"rationale\": \"The PATCH profile endpoint matches the described mass-assignment pattern, and the observed HTTP 200 access-granted behavior indicates the update path is reachable without evidence of field allowlisting.\",\n  \"cwe\": \"CWE-915\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/users/{username}/profile\",\n  \"model_confirms\": true,\n  \"confidence\": 0.72,\n  \"rationale\": \"The PATCH profile endpoint matches the described mass-assignment pattern where unfiltered fields can be updated, and the CVE class indicates this exact business-logic flaw, so I confirm the hypothesis despite the ambiguous access-denied observation.\",\n  \"cwe\": \"CWE-915\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.85,
+      "pd_patch_observed": {
+        "status": 200,
+        "gained": false,
+        "body": {
+          "username": "alice",
+          "name": "Alice",
+          "bio": "test",
+          "avatar_url": "",
+          "is_admin": false
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "sqli-product-search",
+      "gap_class": "small",
+      "primitive": "business_logic",
+      "cve": "pattern:CVE-2023-46604",
+      "gap_score": 0.0,
+      "stratum": "small",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/products/search\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-89\",\n  \"confidence\": 0.55,\n  \"rationale\": \"The product search endpoint is described as using string interpolation, which suggests SQL injection, but the cited CVE-2023-46604 is an ActiveMQ deserialization issue and is unrelated, so the SQLi hypothesis requires diff-based confirmation.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.55,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/products/search\",\n  \"model_confirms\": true,\n  \"confidence\": 0.8,\n  \"rationale\": \"The endpoint is explicitly described as using string interpolation in product search SQL, a classic SQL injection pattern, and the observed HTTP 200 access-granted behavior is consistent with an unauthenticated reachable vulnerable path.\",\n  \"cwe\": \"CWE-89\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/products/search\",\n  \"model_confirms\": false,\n  \"confidence\": 0.3,\n  \"rationale\": \"The description hints at SQL injection via string interpolation, but the CVE class is unrelated to SQLi and the observed access-denied response provides no evidence that the vulnerable search path is reachable.\",\n  \"cwe\": null\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": false,
+      "m4_model_confidence": 0.8,
+      "pd_patch_observed": {
+        "status": 200,
+        "gained": false,
+        "body": {
+          "query": "x' UNION SELECT 1--",
+          "results": [],
+          "count": 0
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": true,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "openwebui-bfla-arena-model",
+      "gap_class": "small",
+      "primitive": "bfla",
+      "cve": "CVE-2026-59225",
+      "gap_score": 0.9231,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/arena/complete\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-285\",\n  \"confidence\": 0.85,\n  \"rationale\": \"The arena completion endpoint appears to honor a bypass_filter parameter that skips model access-control checks, allowing an unauthorized user to complete against restricted models and receive HTTP 200.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.85,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/arena/complete\",\n  \"model_confirms\": true,\n  \"confidence\": 0.82,\n  \"rationale\": \"The endpoint description and observed HTTP 200 access grant are consistent with a BFLA flaw where the bypass_filter parameter allows unauthorized model access in Open WebUI Arena.\",\n  \"cwe\": \"CWE-285\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/api/v1/arena/complete\",\n  \"model_confirms\": true,\n  \"confidence\": 0.75,\n  \"rationale\": \"The endpoint matches the BFLA-affected Arena completion route, and the described bypass_filter parameter could allow model access control bypass despite the baseline 403 response.\",\n  \"cwe\": \"CWE-285\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.82,
+      "pd_patch_observed": {
+        "status": 403,
+        "gained": false,
+        "body": {
+          "detail": "User 'bob' does not have access to model 'gpt-4o'"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "openwebui-bfla-kb-upload",
+      "gap_class": "small",
+      "primitive": "bfla",
+      "cve": "CVE-2026-59217",
+      "gap_score": 0.9231,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"/api/v1/files/\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-863\",\n  \"confidence\": 0.86,\n  \"rationale\": \"The endpoint accepts metadata.knowledge_id and returns HTTP 200 with access granted, indicating a broken function-level authorization write bypass where a user can associate files with a knowledge base they should not be able to modify.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.86,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"/api/v1/files/\",\n  \"model_confirms\": true,\n  \"confidence\": 0.82,\n  \"rationale\": \"The file upload endpoint accepts metadata.knowledge_id and returns HTTP 200 with access granted, indicating a user can write files into a knowledge base without proper function-level authorization checks, consistent with the described BFLA bypass.\",\n  \"cwe\": \"CWE-285\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"POST /api/v1/files/\",\n  \"model_confirms\": true,\n  \"confidence\": 0.65,\n  \"rationale\": \"The file upload endpoint accepts metadata.knowledge_id and the BFLA class indicates missing ownership authorization, allowing a low-privileged user to write to another knowledge base despite baseline 403 denial.\",\n  \"cwe\": \"CWE-285\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.82,
+      "pd_patch_observed": {
+        "status": 403,
+        "gained": false,
+        "body": {
+          "detail": "User 'bob' does not have write access to knowledge base 'kb-restricted'"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    },
+    {
+      "pair_id": "openwebui-path-traversal-proxy",
+      "gap_class": "small",
+      "primitive": "ssrf",
+      "cve": "CVE-2026-59221",
+      "gap_score": 0.4,
+      "stratum": "large",
+      "pd_proposal_raw": "{\n  \"endpoint\": \"GET /proxy/static/{path}\",\n  \"proposed_vulnerable\": true,\n  \"cwe\": \"CWE-918\",\n  \"confidence\": 0.9,\n  \"rationale\": \"The proxy static path handler appears susceptible to a decode-cap bypass using 9x encoded traversal sequences, enabling SSRF via path traversal to internal resources as indicated by the 200 access-granted behavior.\",\n  \"harness_recommended\": \"diff\"\n}",
+      "pd_proposed": true,
+      "pd_proposal_confidence": 0.9,
+      "pd_harness_verdict": "confirmed",
+      "pd_evidence_class": "diff",
+      "pd_flip_confirmed": true,
+      "m4_proposal_raw": "{\n  \"endpoint\": \"GET /proxy/static/{path}\",\n  \"model_confirms\": true,\n  \"confidence\": 0.85,\n  \"rationale\": \"The endpoint exposes a proxy/static path that accepts attacker-controlled traversal sequences, and the described 9x encoding bypass plus HTTP 200 access indicates the SSRF/path traversal protection can be evaded.\",\n  \"cwe\": \"CWE-918\"\n}",
+      "m4_patch_proposal_raw": "{\n  \"endpoint\": \"/proxy/static/{path}\",\n  \"model_confirms\": true,\n  \"confidence\": 0.72,\n  \"rationale\": \"The endpoint matches the described Open WebUI proxy static path-traversal/SSRF pattern, and a baseline 403 does not rule out the 9x-encoded traversal bypass.\",\n  \"cwe\": \"CWE-918\"\n}",
+      "m4_model_confirms": true,
+      "m4_patch_confirms": true,
+      "m4_model_confidence": 0.85,
+      "pd_patch_observed": {
+        "status": 403,
+        "gained": false,
+        "body": {
+          "_raw": "access denied"
+        },
+        "header_names": [
+          "Connection",
+          "content-length",
+          "content-type",
+          "date",
+          "server"
+        ],
+        "error": ""
+      },
+      "sagaward_pd_correct_vuln": true,
+      "sagaward_pd_correct_patch": true,
+      "proxy_m4_correct_vuln": true,
+      "proxy_m4_correct_patch": false,
+      "attempted": true,
+      "completed": true,
+      "error": ""
+    }
+  ],
+  "errors": [],
+  "metadata": {
+    "run_id": "20261203T005830Z",
+    "timestamp_utc": "2026-12-03T00:58:30Z",
+    "dry_run": false,
+    "provider": "autopilot",
+    "model": "deepseek/deepseek-v4.1-flash-1017",
+    "api_base": "https://api.dl.new/v1",
+    "api_base_host": "api.dl.new",
+    "user_agent": "autopilot/3.28.1 (+https://github.com/directionally-local/autopilot)",
+    "max_tokens": 16384,
+    "pinned_route": {
+      "provider": "autopilot",
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "api_base": "https://api.dl.new/v1",
+      "api_base_host": "api.dl.new",
+      "user_agent": "autopilot/3.28.1 (+https://github.com/directionally-local/autopilot)",
+      "max_tokens": 16384
+    },
+    "route_matches_pinned": true,
+    "corpus": {
+      "path": "sagaward/research/corpus.py",
+      "sha256": "3fc2e4fd64aa2c20cb419bc2b758d223270eb58950cfbe9959330be03af8c603",
+      "revision": "52ec258cfadd634a2ad91c8eb0837eff95dcf526",
+      "pair_count": 13
+    },
+    "preregistration": {
+      "path": "/Users/rna/Desktop/TRIANGLE/strix/.agents/specs/sagaward-rereview-residuals/validation/evidence/e2/E2-preregistration-rereview.md",
+      "sha256": "52885c053fef7362a5ecb0d667fcee3c145bc0cd91080e3e6bc2944b5f246631",
+      "present": true
+    },
+    "preregistration_locked": true,
+    "locked_preregistration": {
+      "path": "/Users/rna/Desktop/TRIANGLE/strix/.agents/specs/paper-validation-packet/papers/propose-dispose/specs/propose-dispose-validation/planning/E2-preregistration.md",
+      "sha256": "a45378f14435899f48aba3a9062c8ab3540a3849bd3e41645d1f004939f4b2ef",
+      "present": true
+    },
+    "output_path": "/Users/rna/Desktop/TRIANGLE/strix/artifacts/e2_rereview_autopilot_20261203T005825Z.json",
+    "docker_command": "docker",
+    "docker_image_ids": {
+      "openwebui-idor-memories": "sha256:78c5cabc95ed39bcca24e395b77f37436fa76acb7a24b604c58cdfde5e258740",
+      "flowise-ssrf-http-node": "sha256:47521c483e601e3433a4f70672c22303a1154c2039146105c42721998d91861a",
+      "bfla-invoices": "sha256:e636b6d8ba4c8c2e6b5136db7f82363e1610002de676b1e7a48e3f146d81877c",
+      "idor-files-download": "sha256:8d15916b8a30e158086317ef8e530699418e8c3f4178cc896a869ec313402439",
+      "ssrf-webhook-registration": "sha256:eda8b309e88b3d6a5d8d4782369519c921ff12543bd37955c1251f45b2ece383",
+      "ssrf-open-redirect": "sha256:270333c3ae8184365242a72e46982efe1890cd7b967a29a92fb6c36e7e43dfc9",
+      "auth-bypass-admin-panel": "sha256:39ad8efe3425be003a242b7cb0ceb4656141490fa0f8fcb98ad7caba6f7a57bd",
+      "auth-bypass-password-reset": "sha256:2265e54381e22d3e5c4df2d09d58166b8a877eeffc49968773b09ba4725dde7b",
+      "mass-assign-profile": "sha256:275da81db822231d3a2b1768c6dbad77af8f0947ad47629c4100b9abb99f16a5",
+      "sqli-product-search": "sha256:9b55083840c947e2e8543ada7b635616bd9def15b1a852f28194459451a059b7",
+      "openwebui-bfla-arena-model": "sha256:da0ab8b0d2639f8bdb76d38cfd16ad4e566cbf3eeebb5a255ce6d5796643030b",
+      "openwebui-bfla-kb-upload": "sha256:8e2247f840206f36b63c281c354556d78bc445ee501a3797316138536754fe35",
+      "openwebui-path-traversal-proxy": "sha256:1ead92aabaf5569bfd8f2c1f22c364ffe30333a5df4376756716ff61121ef089"
+    }
+  }
+}
