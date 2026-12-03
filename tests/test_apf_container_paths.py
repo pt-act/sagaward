@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from sagaward.core.provenance.classify import (
     SUBJECT_PATH,
@@ -246,7 +246,7 @@ class TestSubjectPathIsProbeInput:
             )
             rows = json.loads(completed.stdout)
             assert isinstance(rows, list) and len(rows) == 1
-            return rows[0]
+            return cast("dict[str, Any]", rows[0])
 
         shadow_row = run_probe(f"{shadow_dir}:/usr/bin:/bin")
         assert shadow_row["path"] == str(shadow.resolve()), (
@@ -256,8 +256,8 @@ class TestSubjectPathIsProbeInput:
         clean_row = run_probe("/usr/bin:/bin")
         expected = shutil.which("ls", path="/usr/bin:/bin")
         assert expected is not None
-        assert clean_row["path"] == expected, (
-            "without the shadow directory the probe resolves the clean system binary"
+        assert clean_row["path"] == str(Path(expected).resolve()), (
+            "without the shadow directory the probe returns the clean binary's canonical path"
         )
 
     def test_the_observer_environment_is_not_the_subject_path(self) -> None:
