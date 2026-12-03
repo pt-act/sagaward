@@ -228,12 +228,6 @@ export SAGAWARD_REASONING_EFFORT="high"        # high (default) | medium (quick 
 > [!NOTE]
 > Sagaward saves your configuration to `~/.sagaward/cli-config.json`, so you don't re-enter it each run.
 
-**Recommended models:**
-
-- OpenAI GPT-5.4 — `openai/gpt-5.4`
-- Anthropic Claude Sonnet 4.6 — `anthropic/claude-sonnet-4-6`
-- Google Gemini 3 Pro Preview — `vertex_ai/gemini-3-pro-preview`
-
 See [`docs/llm-providers/overview`](docs/llm-providers/overview.mdx) for all supported providers
 (Vertex AI, Bedrock, Azure, local models).
 
