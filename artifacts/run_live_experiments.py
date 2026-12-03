@@ -235,6 +235,21 @@ def _parse_json_block(raw: str) -> dict[str, Any]:
 # ─── DOCKER FIXTURE HELPERS ────────────────────────────────────────────────────
 
 
+def _wait_for_fixture(port: int, *, timeout: float = 30.0, interval: float = 0.25) -> None:
+    deadline = time.monotonic() + timeout
+    url = f"http://127.0.0.1:{port}/"
+    while True:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=1):  # noqa: S310
+                return
+        except urllib.error.HTTPError:
+            return
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"fixture on port {port} not ready after {timeout:g}s") from exc
+            time.sleep(interval)
+
+
 def _start_fixture(pair: BV2PPair, vuln_mode: bool) -> tuple[str, int]:
     """Start a B-V2P fixture container. Returns (container_id, port)."""
     tag = f"sagaward-bv2p-{pair.fixture_dir}"
@@ -248,9 +263,11 @@ def _start_fixture(pair: BV2PPair, vuln_mode: bool) -> tuple[str, int]:
         check=True,
     )
     container_id = result.stdout.strip()
-    # ssrf fixtures import sagaward.core.net which takes longer to initialise
-    wait = 3.0 if "ssrf" in pair.fixture_dir else 1.5
-    time.sleep(wait)
+    try:
+        _wait_for_fixture(port)
+    except Exception:
+        _stop_fixture(container_id)
+        raise
     return container_id, port
 
 
@@ -262,6 +279,16 @@ def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("", 0))
         return int(sock.getsockname()[1])
+
+
+def _response_json(raw: bytes) -> dict[str, Any]:
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        parsed = None
+    if isinstance(parsed, dict):
+        return parsed
+    return {"_raw": raw.decode("utf-8", errors="replace")}
 
 
 def _http_probe_full(
@@ -278,13 +305,14 @@ def _http_probe_full(
 
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)  # noqa: S310
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
-            return resp.status, dict(resp.headers), json.loads(resp.read())
+        with urllib.request.urlopen(req, timeout=15) as resp:  # noqa: S310
+            return resp.status, dict(resp.headers), _response_json(resp.read())
     except urllib.error.HTTPError as exc:
         try:
-            return exc.code, dict(exc.headers), json.loads(exc.read())
+            payload = _response_json(exc.read())
         except Exception:  # noqa: BLE001
-            return exc.code, dict(exc.headers), {}
+            payload = {}
+        return exc.code, dict(exc.headers), payload
     except Exception as exc:  # noqa: BLE001
         return 0, {}, {"error": str(exc)}
 

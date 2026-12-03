@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import json
 import re
 import sys
@@ -683,7 +684,10 @@ def test_runner_source_embeds_no_credential_literal() -> None:
 
 
 class _FakeResponse:
+    status = 200
+
     def __init__(self, payload: dict[str, Any] | bytes) -> None:
+        self.headers: dict[str, str] = {}
         self._payload = payload
 
     def __enter__(self) -> Self:
@@ -1160,6 +1164,47 @@ def test_reachability_pairs_deny_on_a_patched_deployment(
     assert observed["gained"] is False
 
 
+def test_http_probe_full_accepts_non_json_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        runner.urllib.request,
+        "urlopen",
+        lambda *_args, **_kwargs: _FakeResponse(b"plain text"),
+    )
+
+    status, _headers, payload = runner._http_probe_full(1234, "/proxy")
+
+    assert status == 200
+    assert payload == {"_raw": "plain text"}
+
+
+def test_http_probe_full_accepts_non_json_http_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _urlopen(*_args: Any, **_kwargs: Any) -> Any:
+        raise runner.urllib.error.HTTPError(
+            "http://127.0.0.1:1234/proxy", 403, "Forbidden", {}, io.BytesIO(b"denied")
+        )
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", _urlopen)
+
+    status, _headers, payload = runner._http_probe_full(1234, "/proxy")
+
+    assert status == 403
+    assert payload == {"_raw": "denied"}
+
+
+def test_http_probe_full_uses_readiness_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def _urlopen(_req: Any, timeout: float) -> _FakeResponse:
+        captured["timeout"] = timeout
+        return _FakeResponse(b"{}")
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", _urlopen)
+
+    runner._http_probe_full(1234, "/proxy")
+
+    assert captured["timeout"] == 15
+
+
 def test_probe_missing_spec_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     pair = _corpus_pair("ssrf-open-redirect")
     monkeypatch.delitem(runner.PROBE_SPECS, "ssrf-open-redirect")
@@ -1255,6 +1300,65 @@ def test_diff_harness_refuses_a_failed_reset(monkeypatch: pytest.MonkeyPatch) ->
 
 def _fake_docker_run(*_args: Any, **_kwargs: Any) -> Any:
     return SimpleNamespace(returncode=0, stdout="cid\n", stderr="")
+
+
+def test_wait_for_fixture_retries_until_http_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def _urlopen(*_args: Any, **_kwargs: Any) -> _FakeResponse:
+        nonlocal calls
+        calls += 1
+        if calls < 3:
+            raise runner.urllib.error.URLError("not ready")
+        return _FakeResponse({})
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(runner.time, "sleep", lambda _interval: None)
+
+    runner._wait_for_fixture(1234, timeout=1, interval=0)
+
+    assert calls == 3
+
+
+def test_wait_for_fixture_treats_http_error_as_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _urlopen(*_args: Any, **_kwargs: Any) -> Any:
+        raise runner.urllib.error.HTTPError("http://127.0.0.1:1234/", 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(runner.urllib.request, "urlopen", _urlopen)
+
+    runner._wait_for_fixture(1234, timeout=1, interval=0)
+
+
+def test_wait_for_fixture_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _urlopen(*_args: Any, **_kwargs: Any) -> Any:
+        raise runner.urllib.error.URLError("not ready")
+
+    times = iter([0.0, 0.0, 2.0])
+    monkeypatch.setattr(runner.urllib.request, "urlopen", _urlopen)
+    monkeypatch.setattr(runner.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(runner.time, "sleep", lambda _interval: None)
+
+    with pytest.raises(RuntimeError, match="not ready"):
+        runner._wait_for_fixture(1234, timeout=1, interval=0)
+
+
+def test_start_fixture_stops_container_when_readiness_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped: list[str] = []
+
+    def _fail_readiness(_port: int) -> None:
+        raise RuntimeError("not ready")
+
+    monkeypatch.setattr(runner, "subprocess", SimpleNamespace(run=_fake_docker_run))
+    monkeypatch.setattr(runner, "_free_port", lambda: 1234)
+    monkeypatch.setattr(runner, "_wait_for_fixture", _fail_readiness)
+    monkeypatch.setattr(runner, "_stop_fixture", stopped.append)
+
+    with pytest.raises(RuntimeError, match="not ready"):
+        runner._start_fixture(_corpus_pair("openwebui-idor-memories"), vuln_mode=True)
+
+    assert stopped == ["cid"]
 
 
 def _patch_fixture_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
