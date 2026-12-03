@@ -89,7 +89,7 @@ hallucinate an HTTP 200 response on code that returns 403.
 valid result: the harness compared the patched container with itself and the baseline received
 the identical prompt for both sides; the retained artefact (n=10, b=10, c=0, χ²=8.1, p≈0.0044 continuity-corrected) is
 marked withdrawn. The rebuilt experiment ran clean on all 13 pairs (2026-12-03) and returns b=1, c=0, p=0.5 — inconclusive, because only 2 pairs fall in the measured small-gap stratum against a preregistered power floor of 10 discordant pairs. No H2a claim is made.
-4. **Honest accounting of the FN limit** (§4.3). H2b: b=0, c=1 (one path-traversal FN — harness probe edge case); the FN arm is the
+4. **Honest accounting of the FN limit** (§4.3). H2b: b=0, c=0, p=1.0 in the rebuilt E2 (2026-12-03) — no discordant pairs; the FN arm is the
    proposer's recall ceiling, not escaped and not overclaimed.
 5. **Three targeted interventions** (§4.3). Control-Path, Knowledge-Path, and C1–C8 Checklist
    lift category-specific recall with zero precision cost.
