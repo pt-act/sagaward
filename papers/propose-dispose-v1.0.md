@@ -772,7 +772,7 @@ magnitudes.
 - Sections: 8 main + Abstract + Appendices A/B/C = 12 sections
 - Experiments: M0, E1, E2 (rebuilt 2026-12-03; inconclusive), E3, E4
 - Corpus: 13 B-V2P pairs (5 real CVEs, 8 synthesized)
-- Primary result: **INCONCLUSIVE** — rebuilt E2 (2026-12-03): 13/13 pairs, FP-arm b=1, c=0, p=0.5; FN-arm b=0, c=0, p=1.0; only 2 small-gap pairs vs a power floor of 10 discordant. No H2a claim. (Original E2 artefact n=10, b=10, c=0, χ²=8.1, p≈0.0044 remains WITHDRAWN, S-2.).
+- Primary result: **INCONCLUSIVE** — rebuilt E2 (2026-12-03): 13/13 pairs, FP-arm b=1, c=0, p=0.5; FN-arm b=0, c=0, p=1.0; only 2 small-gap pairs vs a power floor of 10 discordant. No H2a claim. (Original E2 artefact n=10, b=10, c=0, χ²=8.1, p≈0.0044 remains WITHDRAWN, S-2).
 - Honest limit: rebuilt E2 FN-arm b=0, c=0, p=1.0; FN arm = proposer recall ceiling. Measured gap: only 2 of 13 pairs small-gap (g ≤ 0.15); 10 of 13 measure 0.89–0.92.
 - Experiment pipeline: `artifacts/e2_rereview_autopilot_20261203T005825Z.json` (rebuilt E2; DeepSeek V4.1 Flash via Autopilot/dl.new) / `artifacts/run_live_e1e3e4.py` (E1/E3/E4; haiku via OpenRouter + Docker)
 - Corpus registry: `sagaward/research/corpus.py` (BV2P_CORPUS)
