@@ -98,3 +98,8 @@ manifest.yml
 artifacts/rq4_synergy_*.json
 artifacts/rq4_synergy_*.jsonl
 artifacts/rq4_synergy_*.csv
+
+# Paper drafts kept private until publication-ready (local copies retained; operator request 2026-12-17)
+papers/
+artifacts/paper_v0.5.md
+artifacts/propose-dispose-paper-v1.0.md
